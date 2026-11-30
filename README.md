@@ -227,3 +227,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## License
 
 [GPL-3.0-only](LICENSE)
+
+## Documentation
+
+- Human guides: [docs/README.md](docs/README.md), [docs/PRESENTATION_FORMAT.md](docs/PRESENTATION_FORMAT.md), [docs/THEME_GUIDE.md](docs/THEME_GUIDE.md)
+- Agent guide: [AGENTS.md](AGENTS.md) and [docs/agents/architecture.md](docs/agents/architecture.md)
