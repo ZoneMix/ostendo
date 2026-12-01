@@ -1,8 +1,11 @@
 /target
 .DS_Store
 .ostendo-state.*.json
+.ostendo-rehearsals.*.json
 tests/integration/results/
 
 # Private presentations
 presentations/dakotacon-2026/
 .claude/worktrees/
+.claude/settings.local.json
+CLAUDE.local.md

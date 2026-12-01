@@ -30,9 +30,9 @@ Limits on every run:
 ## Files the deck can read
 
 Image paths are not restricted: `![](/any/path)` displays any image your user
-can read. `--export html` embeds only files that decode as images (or SVG files
-that contain `<svg`), so pointing an image at a credentials file does not copy
-it into the export. Mermaid diagrams are rendered by `mmdc` in a private
+can read. `--export html` and `--export pptx` embed only files that decode as
+images (or SVG files that contain `<svg`), so pointing an image at a
+credentials file does not copy it into the export. Mermaid diagrams are rendered by `mmdc` in a private
 temporary directory with a 20 second limit.
 
 ## Remote control (`--remote`)
@@ -48,18 +48,40 @@ temporary directory with a 20 second limit.
   the fragment so the control page can send it. Tokens are limited to
   `A-Z a-z 0-9 . _ ~ -`.
 - At most 8 connections at once; a connection that does not finish its
-  handshake within 5 seconds is dropped; messages over 4 KB are rejected.
+  handshake within 5 seconds is dropped; a message over 4 KB closes the
+  connection before it is buffered.
 - The remote can navigate, toggle views, and change themes. It can run code
-  only with `--remote-exec`, and never with `--no-exec`.
+  only with `--remote-exec`, which requires `--remote-token` (without one, any
+  local process could connect), and never with `--no-exec`.
 - The control page is served with a restrictive Content-Security-Policy.
+
+## Audience voting (`--audience`)
+
+- Listens on every interface (the audience is on your network), on its own
+  port, separate from `--remote`.
+- It serves only the voting page and poll: the question, options, and vote
+  counts of the poll on screen, and the theme's colors. No notes, slide
+  content, or controls; the only message it accepts is a vote, and a vote
+  for a poll that is no longer on screen is dropped.
+- One vote per connection for each poll, and the page remembers the vote, but
+  votes are anonymous and not authenticated: someone who reconnects on
+  purpose can vote again. Use polls for a show of hands, not decisions.
+- WebSocket connections must come from the page's own origin; at most 256 at
+  once, dropped after 5 seconds without a handshake; a message over 256 bytes
+  closes the connection before it is buffered. The page has a Content-Security-Policy allowing only its own
+  WebSocket.
 
 ## Local state
 
 Ostendo writes `.ostendo-state.<name>.json` next to each presentation (slide,
-theme, and font adjustments) and nothing else outside the export path you
-choose.
+theme, and font adjustments), `.ostendo-rehearsals.<name>.json` (time per
+slide of timed runs, for `--report`), and nothing else outside the export and
+recording paths you choose.
 
 ## Parsing limits
 
 Presentations are capped at 10,000 slides; directive values are clamped to
-their documented ranges.
+their documented ranges. Control characters in slide text (an ESC byte in a
+title, bullet, or code block) are shown as spaces, so a deck cannot send
+escape sequences to your terminal, such as OSC 52 clipboard writes or Kitty
+remote-control commands.

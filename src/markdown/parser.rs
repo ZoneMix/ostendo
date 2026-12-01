@@ -2,12 +2,14 @@
 //! directives, and the markdown subset the renderer draws.
 
 use anyhow::Result;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::presentation::{
-    Block, BlockQuote, Bullet, CodeBlock, ColumnContent, ColumnImage, ColumnItem, ColumnLayout,
-    DiagramBlock, DiagramStyle, ExecMode, FooterAlign, ImagePosition, ImageRenderMode,
-    MermaidBlock, PresentationMeta, Slide, SlideAlignment, SlideImage, Table,
+    Block, BlockQuote, Bullet, Callout, Chart, CodeBlock, ColumnContent, ColumnImage, ColumnItem,
+    ColumnLayout, DiagramBlock, DiagramStyle, ExecMode, FooterAlign, ImagePosition,
+    ImageRenderMode, MermaidBlock, Poll, PresentationMeta, Slide, SlideAlignment, SlideImage, Step,
+    Table, Warning,
 };
 use crate::render::animation::{
     parse_entrance, parse_loop_animation, parse_transition, LoopAnimation,
@@ -30,43 +32,195 @@ pub fn parse_presentation(
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let lines: Vec<&str> = source.lines().collect();
     let (front_matter, body) = split_front_matter(&lines);
-    let meta = front_matter.map(parse_front_matter).unwrap_or_default();
+    let body_start = lines.len() - body.len();
+    let mut meta = front_matter
+        .map(|fm| parse_front_matter(fm, body_start - fm.len()))
+        .unwrap_or_default();
 
     let mut slides: Vec<Slide> = Vec::new();
     let mut section = String::new();
-    for block in split_slides(body) {
+    for range in split_slides(body) {
+        let block = &body[range.clone()];
         if block.iter().all(|l| l.trim().is_empty()) {
             continue;
         }
         if slides.len() == MAX_SLIDES {
             anyhow::bail!("Presentation exceeds maximum of {} slides", MAX_SLIDES);
         }
-        let slide = parse_slide(block, slides.len() + 1, &section, base_dir);
+        let builder = SlideBuilder::new(slides.len() + 1, base_dir, &meta.templates);
+        let first_line = body_start + range.start + 1;
+        let (mut slide, warnings) = parse_slide(builder, block, first_line, &section);
+        slide.line = first_line;
         section.clone_from(&slide.section);
         slides.push(slide);
+        meta.warnings.extend(warnings);
     }
     Ok((meta, slides))
 }
 
-fn parse_front_matter(lines: &[&str]) -> PresentationMeta {
+/// `first_line` is the 1-based file line of `lines[0]`, for warnings.
+fn parse_front_matter(lines: &[&str], first_line: usize) -> PresentationMeta {
     let mut meta = PresentationMeta::default();
-    for caps in lines
-        .iter()
-        .filter_map(|l| FRONT_MATTER_KV_RE.captures(l.trim()))
-    {
+    let mut warnings = Vec::new();
+    // Inside `templates:`, an indented `name:` starts a template and deeper
+    // `directive: value` lines fill it.
+    let mut in_templates = false;
+    let mut template: Option<String> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let Some(caps) = FRONT_MATTER_KV_RE.captures(line.trim()) else {
+            continue;
+        };
+        let mut warn = |msg: String| {
+            warnings.push(Warning {
+                line: first_line + i,
+                message: msg,
+            })
+        };
         let val = caps[2].trim().trim_matches('"').to_string();
-        match &caps[1] {
-            "title" => meta.title = val,
-            "author" => meta.author = val,
-            "date" => meta.date = val,
-            "accent" => meta.accent = val,
-            "transition" => meta.transition = val,
-            "theme" if !val.is_empty() => meta.theme = Some(val),
-            "align" | "alignment" => meta.default_alignment = parse_alignment(&val),
-            _ => {}
+        let indented = line.starts_with([' ', '\t']);
+        if indented && in_templates {
+            if val.is_empty() {
+                template = Some(caps[1].to_string());
+                meta.templates.entry(caps[1].to_string()).or_default();
+            } else if let Some(name) = &template {
+                let entry = meta.templates.entry(name.clone()).or_default();
+                entry.push((caps[1].to_string(), Some(val)));
+            }
+            continue;
+        }
+        in_templates = !indented && &caps[1] == "templates";
+        template = None;
+        let valid = match &caps[1] {
+            "title" => {
+                meta.title = val;
+                true
+            }
+            "author" => {
+                meta.author = val;
+                true
+            }
+            "date" => {
+                meta.date = val;
+                true
+            }
+            "accent" => {
+                let valid = crate::theme::colors::hex_to_color(&val).is_some();
+                meta.accent = val;
+                valid
+            }
+            "transition" => {
+                let valid = parse_transition(&val).is_some();
+                meta.transition = val;
+                valid
+            }
+            "theme" => {
+                meta.theme = (!val.is_empty()).then_some(val);
+                true
+            }
+            "align" | "alignment" => {
+                meta.default_alignment = parse_alignment(&val);
+                meta.default_alignment.is_some()
+            }
+            "duration" => {
+                meta.duration = parse_duration(&val);
+                meta.duration.is_some()
+            }
+            "templates" => true,
+            key => {
+                warn(unknown("front matter key", key, FRONT_MATTER_KEYS));
+                continue;
+            }
+        };
+        if !valid {
+            warn(format!(
+                "invalid value '{}' for '{}'",
+                caps[2].trim(),
+                &caps[1]
+            ));
         }
     }
+    meta.warnings = warnings;
     meta
+}
+
+const FRONT_MATTER_KEYS: &[&str] = &[
+    "title",
+    "author",
+    "date",
+    "accent",
+    "transition",
+    "theme",
+    "align",
+    "duration",
+    "templates",
+];
+
+/// Every `<!-- name -->` the parser acts on, for spelling suggestions.
+const DIRECTIVES: &[&str] = &[
+    "notes",
+    "pause",
+    "template",
+    "preamble_start",
+    "image_position",
+    "image_render",
+    "image_scale",
+    "image_color",
+    "column_layout",
+    "column",
+    "reset_layout",
+    "column_separator",
+    "column_text_scale",
+    "section",
+    "ascii_title",
+    "font_size",
+    "text_scale",
+    "footer",
+    "footer_align",
+    "align",
+    "title_decoration",
+    "transition",
+    "animation",
+    "loop_animation",
+    "fullscreen",
+    "show_section",
+    "theme",
+];
+
+/// "unknown directive 'algn' (did you mean 'align'?)".
+pub(crate) fn unknown(what: &str, name: &str, known: &[&str]) -> String {
+    match closest(name, known) {
+        Some(k) => format!("unknown {what} '{name}' (did you mean '{k}'?)"),
+        None => format!("unknown {what} '{name}'"),
+    }
+}
+
+/// The entry of `known` within two edits of `name`.
+fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
+    known
+        .iter()
+        .map(|&k| (strsim::levenshtein(name, k), k))
+        .min()
+        .filter(|&(distance, _)| distance <= 2)
+        .map(|(_, k)| k)
+}
+
+/// `20` (minutes), `45m`, `45min`, `1h`, `1h30m`.
+fn parse_duration(value: &str) -> Option<std::time::Duration> {
+    let v = value.to_lowercase().replace(' ', "");
+    let (hours, rest) = match v.split_once('h') {
+        Some((h, rest)) => (h.parse::<f64>().ok()?, rest),
+        None => (0.0, v.as_str()),
+    };
+    let rest = rest.trim_end_matches("min").trim_end_matches('m');
+    let minutes = if rest.is_empty() {
+        0.0
+    } else {
+        rest.parse::<f64>().ok()?
+    };
+    let secs = (hours * 60.0 + minutes) * 60.0;
+    std::time::Duration::try_from_secs_f64(secs)
+        .ok()
+        .filter(|d| !d.is_zero())
 }
 
 fn parse_alignment(value: &str) -> Option<SlideAlignment> {
@@ -92,41 +246,68 @@ fn parse_loop_directive(value: &str) -> Option<(LoopAnimation, Option<String>)> 
     Some((parse_loop_animation(name)?, target))
 }
 
-/// Directives that only set a `Slide` field. Unknown names and invalid values are ignored.
-fn slide_directive(s: &mut Slide, name: &str, value: Option<&str>) {
+/// Directives that only set a `Slide` field. Returns `None` for an unknown
+/// name and `Some(false)` for a value that was ignored.
+fn slide_directive(s: &mut Slide, name: &str, value: Option<&str>) -> Option<bool> {
     let v = value.unwrap_or("");
     let text = || (!v.is_empty()).then(|| v.to_string());
-    match name {
-        "section" if !v.is_empty() => s.section = v.to_string(),
-        "ascii_title" => s.ascii_title = true,
+    Some(match name {
+        "section" => {
+            if !v.is_empty() {
+                s.section = v.to_string();
+            }
+            !v.is_empty()
+        }
+        "ascii_title" => {
+            s.ascii_title = true;
+            true
+        }
         "font_size" => set(&mut s.font_size, parse_clamped(v, -20, 20).map(|n| n as i8)),
         "text_scale" => set(&mut s.text_scale, parse_clamped(v, 1, 7).map(|n| n as u8)),
-        "footer" => s.footer = Some(v.to_string()),
-        "footer_align" => match v {
-            "left" => s.footer_align = FooterAlign::Left,
-            "center" => s.footer_align = FooterAlign::Center,
-            "right" => s.footer_align = FooterAlign::Right,
-            _ => {}
-        },
+        "footer" => {
+            s.footer = Some(v.to_string());
+            true
+        }
+        "footer_align" => {
+            let align = match v {
+                "left" => FooterAlign::Left,
+                "center" => FooterAlign::Center,
+                "right" => FooterAlign::Right,
+                _ => return Some(false),
+            };
+            s.footer_align = align;
+            true
+        }
         "align" => set(&mut s.alignment, parse_alignment(v)),
-        "title_decoration" if matches!(v, "underline" | "box" | "banner" | "none") => {
-            s.title_decoration = text();
+        "title_decoration" => {
+            let valid = matches!(v, "underline" | "box" | "banner" | "none");
+            if valid {
+                s.title_decoration = text();
+            }
+            valid
         }
         "transition" => set(&mut s.transition, parse_transition(v)),
         "animation" => set(&mut s.entrance_animation, parse_entrance(v)),
-        "loop_animation" => s.loop_animations.extend(parse_loop_directive(v)),
+        "loop_animation" => {
+            let animation = parse_loop_directive(v);
+            let valid = animation.is_some();
+            s.loop_animations.extend(animation);
+            valid
+        }
         "fullscreen" => set(&mut s.fullscreen, value.map_or(Some(true), parse_bool)),
         "show_section" => set(&mut s.show_section, parse_bool(v)),
         "theme" => set(&mut s.theme_override, text()),
-        _ => {}
-    }
+        _ => return None,
+    })
 }
 
-/// Overwrites `field` only when the directive value parsed.
-fn set<T>(field: &mut Option<T>, value: Option<T>) {
-    if value.is_some() {
+/// Overwrites `field` only when the directive value parsed; returns whether it did.
+fn set<T>(field: &mut Option<T>, value: Option<T>) -> bool {
+    let parsed = value.is_some();
+    if parsed {
         *field = value;
     }
+    parsed
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -137,13 +318,110 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
+/// `# Title` plus `label: value` lines; the value is the leading number of
+/// what follows the colon, so units and notes may follow it.
+fn parse_chart(source: &str, columns: bool) -> Chart {
+    let mut chart = Chart {
+        title: None,
+        bars: Vec::new(),
+        columns,
+    };
+    for line in source.lines().map(str::trim) {
+        if let Some(title) = line.strip_prefix("# ") {
+            chart.title = Some(title.trim().to_string());
+        } else if let Some((label, rest)) = line.rsplit_once(':') {
+            let shown = rest.trim();
+            let number: String = shown
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+                .filter(|&c| c != ',')
+                .collect();
+            if let Ok(value) = number.parse::<f64>() {
+                chart
+                    .bars
+                    .push((label.trim().to_string(), value, shown.to_string()));
+            }
+        }
+    }
+    chart
+}
+
+/// `# question`, then an option per line; list markers are optional.
+fn parse_poll(source: &str) -> Poll {
+    let mut poll = Poll {
+        question: String::new(),
+        options: Vec::new(),
+    };
+    for line in source.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match line.strip_prefix("# ") {
+            Some(question) => poll.question = question.trim().to_string(),
+            None => {
+                let option = LIST_ITEM_RE
+                    .captures(line)
+                    .and_then(|c| c.get(3))
+                    .map_or(line, |m| m.as_str().trim());
+                poll.options.push(option.to_string());
+            }
+        }
+    }
+    poll
+}
+
+/// Directive sets available to every deck; a deck's own template of the same
+/// name wins.
+fn builtin_template(name: &str) -> Option<&'static [(&'static str, Option<&'static str>)]> {
+    Some(match name {
+        "title" => &[("align", Some("center")), ("ascii_title", None)],
+        "section" => &[
+            ("align", Some("center")),
+            ("title_decoration", Some("banner")),
+        ],
+        "closing" => &[
+            ("align", Some("center")),
+            ("ascii_title", None),
+            ("loop_animation", Some("sparkle(figlet)")),
+        ],
+        _ => return None,
+    })
+}
+
+/// `[!TIP]` or `[!tip] Custom heading` opening a quote.
+fn callout_marker(line: &str) -> Option<(Callout, String)> {
+    let rest = line.trim().strip_prefix("[!")?;
+    let (kind, heading) = rest.split_once(']')?;
+    let kind = match kind.to_ascii_lowercase().as_str() {
+        "note" => Callout::Note,
+        "tip" => Callout::Tip,
+        "important" => Callout::Important,
+        "warning" => Callout::Warning,
+        "caution" => Callout::Caution,
+        _ => return None,
+    };
+    let heading = heading.trim();
+    let heading = if heading.is_empty() {
+        kind.name()
+    } else {
+        heading
+    };
+    Some((kind, heading.to_string()))
+}
+
+/// The text after `$$` when `line` starts display math: `$$` alone, `$$ tex`,
+/// or `$$ tex $$`. A `$$` further in leaves the line to inline math, and
+/// `$$$` is text.
+fn opens_math(line: &str) -> Option<&str> {
+    let rest = line.trim().strip_prefix("$$")?;
+    let inner = rest.strip_suffix("$$").unwrap_or(rest);
+    (!rest.starts_with('$') && !inner.contains("$$")).then_some(rest)
+}
+
 /// `Path::join` keeps absolute paths as they are.
 fn resolve_path(base_dir: Option<&Path>, path: &str) -> PathBuf {
     base_dir.map_or_else(|| PathBuf::from(path), |base| base.join(path))
 }
 
 /// Info string: first word is the language (`diagram` selects the diagram engine), plus
-/// optional `+exec`/`+pty`, `style=<name>` and `{label: "..."}`.
+/// optional `+exec`/`+pty`, `style=<name>`, `{label: "..."}` and `{1,3-5|all}` highlights.
 fn fence_kind(info: &str) -> FenceKind {
     let mut language = "";
     let mut exec_mode = None;
@@ -158,8 +436,16 @@ fn fence_kind(info: &str) -> FenceKind {
             _ => {}
         }
     }
-    if language == "diagram" {
-        return FenceKind::Diagram(style);
+    match language {
+        "diagram" => return FenceKind::Diagram(style),
+        "chart" => {
+            return FenceKind::Chart {
+                columns: info.contains("style=columns"),
+            }
+        }
+        "qr" => return FenceKind::Qr,
+        "poll" => return FenceKind::Poll,
+        _ => {}
     }
     FenceKind::Code {
         language: language.to_string(),
@@ -167,24 +453,62 @@ fn fence_kind(info: &str) -> FenceKind {
             .captures(info)
             .map_or(String::new(), |c| c[1].to_string()),
         exec_mode,
+        highlights: info
+            .split('{')
+            .skip(1)
+            .filter_map(|group| parse_highlights(group.split('}').next()?))
+            .next()
+            .unwrap_or_default(),
     }
 }
 
+/// `1,3-5|7|all`: groups separated by `|`, each `all` or comma-separated lines
+/// and ranges. Anything else (such as `label: ...`) is not a highlight spec.
+fn parse_highlights(spec: &str) -> Option<Vec<Vec<(usize, usize)>>> {
+    spec.split('|')
+        .map(|group| {
+            let group = group.trim();
+            if group == "all" {
+                return Some(Vec::new());
+            }
+            group
+                .split(',')
+                .map(|item| {
+                    let (a, b) = item.split_once('-').unwrap_or((item, item));
+                    let (a, b) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+                    (1 <= a && a <= b).then_some((a, b))
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn parse_slide(
+    mut builder: SlideBuilder,
     lines: &[&str],
-    number: usize,
+    first_line: usize,
     inherited_section: &str,
-    base_dir: Option<&Path>,
-) -> Slide {
-    let mut builder = SlideBuilder::new(number, base_dir);
-    for line in lines {
+) -> (Slide, Vec<Warning>) {
+    // A `$$` with no closing line is text, so it cannot swallow the slide.
+    let last_math_close = lines.iter().rposition(|l| l.trim_end().ends_with("$$"));
+    for (i, line) in lines.iter().enumerate() {
+        builder.at = first_line + i;
+        builder.math_closes_below = last_math_close.is_some_and(|end| end > i);
         builder.line(line);
     }
+    if let Some(OpenBlock::Fence { at, .. }) = builder.open {
+        builder.at = at;
+        builder.warn("code block has no closing fence".to_string());
+    }
+    let warnings = std::mem::take(&mut builder.warnings);
     let mut slide = builder.finish();
     if slide.section.is_empty() {
         slide.section = inherited_section.to_string();
     }
-    slide
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(lines, &mut hasher);
+    slide.fingerprint = std::hash::Hasher::finish(&hasher);
+    (slide, warnings)
 }
 
 /// Multi-line constructs that consume lines until their closing marker. One left open at the
@@ -194,6 +518,8 @@ enum OpenBlock {
     Comment,
     Fence {
         fence: Fence,
+        /// Line of the opener, for the warning if it is never closed.
+        at: usize,
         kind: FenceKind,
         lines: Vec<String>,
     },
@@ -201,6 +527,8 @@ enum OpenBlock {
         lang: String,
         lines: Vec<String>,
     },
+    /// Display math from a line starting `$$` to one ending `$$`.
+    Math(Vec<String>),
 }
 
 enum FenceKind {
@@ -208,13 +536,20 @@ enum FenceKind {
         language: String,
         label: String,
         exec_mode: Option<ExecMode>,
+        highlights: Vec<Vec<(usize, usize)>>,
     },
     Diagram(DiagramStyle),
+    Chart {
+        columns: bool,
+    },
+    Qr,
+    Poll,
 }
 
 struct SlideBuilder<'a> {
     slide: Slide,
     base_dir: Option<&'a Path>,
+    templates: &'a HashMap<String, Vec<(String, Option<String>)>>,
     open: Option<OpenBlock>,
     title_found: bool,
     /// The previous line was paragraph text, so the next text line continues it.
@@ -227,16 +562,28 @@ struct SlideBuilder<'a> {
     notes: Vec<String>,
     quote: Vec<String>,
     table: Option<TableParseState>,
+    /// Indents of the open list items, outermost first; top level is 0.
+    list_indents: Vec<usize>,
+    /// A later line of the slide ends with `$$`.
+    math_closes_below: bool,
+    /// File line being parsed, for warnings.
+    at: usize,
+    warnings: Vec<Warning>,
 }
 
 impl<'a> SlideBuilder<'a> {
-    fn new(number: usize, base_dir: Option<&'a Path>) -> Self {
+    fn new(
+        number: usize,
+        base_dir: Option<&'a Path>,
+        templates: &'a HashMap<String, Vec<(String, Option<String>)>>,
+    ) -> Self {
         Self {
             slide: Slide {
                 number,
                 ..Slide::default()
             },
             base_dir,
+            templates,
             open: None,
             title_found: false,
             paragraph_open: false,
@@ -258,7 +605,18 @@ impl<'a> SlideBuilder<'a> {
             notes: Vec::new(),
             quote: Vec::new(),
             table: None,
+            list_indents: vec![0],
+            math_closes_below: false,
+            at: 0,
+            warnings: Vec::new(),
         }
+    }
+
+    fn warn(&mut self, message: String) {
+        self.warnings.push(Warning {
+            line: self.at,
+            message,
+        });
     }
 
     fn line(&mut self, line: &str) {
@@ -270,7 +628,17 @@ impl<'a> SlideBuilder<'a> {
             self.flush_table();
             let kind = fence_kind(info);
             let lines = Vec::new();
-            self.open = Some(OpenBlock::Fence { fence, kind, lines });
+            self.open = Some(OpenBlock::Fence {
+                fence,
+                at: self.at,
+                kind,
+                lines,
+            });
+        } else if let Some(first) = opens_math(line)
+            .filter(|rest| rest.trim_end().ends_with("$$") || self.math_closes_below)
+        {
+            self.open = Some(OpenBlock::Math(Vec::new()));
+            self.continue_open_block(first);
         } else if opens_comment(line) {
             self.open_comment(line);
         } else if line.trim_start().starts_with("<!--") {
@@ -288,7 +656,6 @@ impl<'a> SlideBuilder<'a> {
         let body = line.trim_start()["<!--".len()..].trim_start();
         match body.strip_prefix("notes:") {
             Some(first) => {
-                self.notes.clear();
                 if !first.trim().is_empty() {
                     self.notes.push(first.trim().to_string());
                 }
@@ -315,6 +682,11 @@ impl<'a> SlideBuilder<'a> {
                     lines.push(line.to_string());
                 }
                 closed
+            }
+            Some(OpenBlock::Math(lines)) => {
+                let body = line.trim_end().strip_suffix("$$");
+                lines.push(body.unwrap_or(line).to_string());
+                body.is_some()
             }
             Some(OpenBlock::Preamble { lines, .. }) => {
                 let closed = DIRECTIVE_RE
@@ -343,6 +715,18 @@ impl<'a> SlideBuilder<'a> {
                             .diagram_blocks
                             .push(DiagramBlock { source, style });
                     }
+                    FenceKind::Chart { columns } => {
+                        self.push_block(Block::Chart(self.slide.charts.len()));
+                        self.slide.charts.push(parse_chart(&source, columns));
+                    }
+                    FenceKind::Poll => {
+                        self.push_block(Block::Poll(self.slide.polls.len()));
+                        self.slide.polls.push(parse_poll(&source));
+                    }
+                    FenceKind::Qr => {
+                        self.push_block(Block::Qr(self.slide.qr_codes.len()));
+                        self.slide.qr_codes.push(source.trim().to_string());
+                    }
                     FenceKind::Code { language, .. } if language == "mermaid" => {
                         self.push_block(Block::Mermaid(self.slide.mermaid_blocks.len()));
                         self.slide.mermaid_blocks.push(MermaidBlock { source });
@@ -351,12 +735,14 @@ impl<'a> SlideBuilder<'a> {
                         language,
                         label,
                         exec_mode,
+                        highlights,
                     } => {
                         let block = CodeBlock {
                             language,
                             code: source,
                             label,
                             exec_mode,
+                            highlights,
                         };
                         match self.column_mut() {
                             Some(col) => {
@@ -364,8 +750,13 @@ impl<'a> SlideBuilder<'a> {
                                 col.code_blocks.push(block);
                             }
                             None => {
-                                self.push_block(Block::Code(self.slide.code_blocks.len()));
+                                let code = self.slide.code_blocks.len();
+                                self.push_block(Block::Code(code));
+                                let groups = 1..block.highlights.len();
                                 self.slide.code_blocks.push(block);
+                                self.slide
+                                    .steps
+                                    .extend(groups.map(|group| Step::Highlight { code, group }));
                             }
                         }
                     }
@@ -374,52 +765,110 @@ impl<'a> SlideBuilder<'a> {
             Some(OpenBlock::Preamble { lang, lines }) => {
                 self.slide.code_preambles.insert(lang, lines.join("\n"));
             }
+            Some(OpenBlock::Math(lines)) => {
+                let tex = lines.join("\n").trim().to_string();
+                match self.column_mut() {
+                    Some(col) => {
+                        col.items.push(ColumnItem::Math(col.math.len()));
+                        col.math.push(tex);
+                    }
+                    None => {
+                        self.push_block(Block::Math(self.slide.math.len()));
+                        self.slide.math.push(tex);
+                    }
+                }
+            }
             Some(OpenBlock::Notes | OpenBlock::Comment) | None => {}
         }
     }
 
     fn directive(&mut self, name: &str, value: Option<&str>) {
         let v = value.unwrap_or("");
-        match name {
-            "notes" => self.notes = vec![v.to_string()],
-            "preamble_start" if !v.is_empty() => {
-                let lang = v.to_string();
-                self.open = Some(OpenBlock::Preamble {
-                    lang,
-                    lines: Vec::new(),
-                });
+        let valid = match name {
+            "notes" => {
+                self.notes.push(v.to_string());
+                true
             }
-            "image_position" => match v {
-                "left" => self.image.position = ImagePosition::Left,
-                "right" => self.image.position = ImagePosition::Right,
-                _ => {}
-            },
-            "image_render" | "image_scale" | "image_color" if !v.is_empty() => {
-                self.image_directive(name, v);
+            "preamble_start" => {
+                if !v.is_empty() {
+                    let lang = v.to_string();
+                    self.open = Some(OpenBlock::Preamble {
+                        lang,
+                        lines: Vec::new(),
+                    });
+                }
+                !v.is_empty()
             }
-            "column_layout" => self.column_layout(v),
-            "column_separator" if v.eq_ignore_ascii_case("none") => self.columns.separator = false,
+            "image_position" => {
+                self.image.position = match v {
+                    "right" => ImagePosition::Right,
+                    _ => return self.invalid(name, v),
+                };
+                true
+            }
+            "image_render" | "image_scale" | "image_color" => {
+                !v.is_empty() && self.image_directive(name, v)
+            }
+            // A quote or table ends where the column it is in does.
+            "column_layout" | "column" | "reset_layout" => {
+                self.flush_quote();
+                self.flush_table();
+                self.column_directive(name, v)
+            }
+            "column_separator" => {
+                if v.eq_ignore_ascii_case("none") {
+                    self.columns.separator = false;
+                }
+                v.eq_ignore_ascii_case("none")
+            }
             "column_text_scale" => {
                 let scale = v.parse().ok().filter(|n| (2..=7).contains(n));
-                set(&mut self.columns.text_scale, scale);
+                set(&mut self.columns.text_scale, scale)
             }
-            "column" => set(&mut self.column, v.parse().ok()),
-            "reset_layout" => self.column = None,
-            _ => slide_directive(&mut self.slide, name, value),
+            "template" => {
+                self.template(v);
+                true
+            }
+            "pause" => {
+                // A quote or table continues after the pause as a separate one.
+                self.flush_quote();
+                self.flush_table();
+                self.sync_column_pauses();
+                self.slide.steps.push(Step::Pause(self.slide.blocks.len()));
+                true
+            }
+            _ => match slide_directive(&mut self.slide, name, value) {
+                Some(valid) => valid,
+                // A one-word comment such as `<!-- TODO -->` is not a typo.
+                None if value.is_some() || closest(name, DIRECTIVES).is_some() => {
+                    self.warn(unknown("directive", name, DIRECTIVES));
+                    return;
+                }
+                None => return,
+            },
+        };
+        if !valid {
+            self.invalid(name, v);
         }
     }
 
+    fn invalid(&mut self, name: &str, value: &str) {
+        self.warn(format!("invalid value '{value}' for '{name}'"));
+    }
+
     /// Image directives after a column image apply to that image.
-    fn image_directive(&mut self, name: &str, v: &str) {
+    fn image_directive(&mut self, name: &str, v: &str) -> bool {
         let scale = parse_clamped(v, 1, 100).map(|n| n as u8);
         if let Some(img) = self.column_mut().and_then(|c| c.image.as_mut()) {
-            match name {
-                "image_scale" if scale.is_some() => img.scale = scale,
-                "image_color" => img.color = Some(v.to_string()),
+            return match name {
+                "image_scale" => set(&mut img.scale, scale),
+                "image_color" => {
+                    img.color = Some(v.to_string());
+                    true
+                }
                 // Column images always render as ASCII.
-                _ => {}
-            }
-            return;
+                _ => true,
+            };
         }
         match name {
             "image_render" => {
@@ -428,15 +877,36 @@ impl<'a> SlideBuilder<'a> {
                     "kitty" => ImageRenderMode::Kitty,
                     "iterm" | "iterm2" => ImageRenderMode::Iterm,
                     "sixel" => ImageRenderMode::Sixel,
-                    _ => return,
+                    _ => return false,
                 };
             }
-            "image_scale" => self.image.scale = scale.unwrap_or(self.image.scale),
+            "image_scale" => match scale {
+                Some(scale) => self.image.scale = scale,
+                None => return false,
+            },
             _ => self.image.color_override = v.to_string(),
+        }
+        true
+    }
+
+    fn column_directive(&mut self, name: &str, v: &str) -> bool {
+        match name {
+            "column_layout" => self.column_layout(v),
+            "column" => {
+                // Past the layout, content falls back to the slide; say so.
+                let count = self.columns.contents.len();
+                let index = v.parse().ok();
+                let fits = index.is_some_and(|i| count == 0 || i < count);
+                set(&mut self.column, index) && fits
+            }
+            _ => {
+                self.column = None;
+                true
+            }
         }
     }
 
-    fn column_layout(&mut self, v: &str) {
+    fn column_layout(&mut self, v: &str) -> bool {
         let ratios: Vec<u8> = v
             .trim_start_matches('[')
             .trim_end_matches(']')
@@ -449,6 +919,9 @@ impl<'a> SlideBuilder<'a> {
             }
             self.columns.contents = vec![ColumnContent::default(); ratios.len()];
             self.columns.ratios = ratios;
+            true
+        } else {
+            false
         }
     }
 
@@ -474,7 +947,7 @@ impl<'a> SlideBuilder<'a> {
 
         if let Some(caps) = HEADING_RE.captures(line) {
             if &caps[1] == "#" && !self.title_found {
-                self.slide.title = caps[2].to_string();
+                self.slide.title = super::inline::with_math(&caps[2]);
                 self.title_found = true;
             } else {
                 // Other headings stand alone: shown without markers, never merged with text.
@@ -493,7 +966,8 @@ impl<'a> SlideBuilder<'a> {
                 } else {
                     rest.to_string()
                 };
-                self.bullet(caps[1].len(), text);
+                let indent = caps[1].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
+                self.bullet(indent, text);
             }
         } else {
             self.text(line.trim(), continues_paragraph);
@@ -524,11 +998,15 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn bullet(&mut self, indent: usize, text: String) {
-        let depth = match indent {
-            0..=1 => 0,
-            2..=3 => 1,
-            _ => 2,
-        };
+        // An item is one level deeper than the nearest shallower item above
+        // it, so 2-space, 4-space and tab indents all nest the same way.
+        while self.list_indents.last().is_some_and(|&i| i > indent) {
+            self.list_indents.pop();
+        }
+        if self.list_indents.last() != Some(&indent) {
+            self.list_indents.push(indent);
+        }
+        let depth = (self.list_indents.len() - 1).min(2);
         let bullet = Bullet { text, depth };
         if let Some(col) = self.column_mut() {
             col.items.push(ColumnItem::Bullet(col.bullets.len()));
@@ -536,8 +1014,9 @@ impl<'a> SlideBuilder<'a> {
             return;
         }
         let s = &mut self.slide;
+        let paused_here = s.steps.contains(&Step::Pause(s.blocks.len()));
         match (s.blocks.last(), s.bullet_groups.last_mut()) {
-            (Some(Block::Bullets(_)), Some(group)) => group.end += 1,
+            (Some(Block::Bullets(_)), Some(group)) if !paused_here => group.end += 1,
             _ => {
                 let start = s.bullets.len();
                 s.blocks.push(Block::Bullets(s.bullet_groups.len()));
@@ -562,7 +1041,11 @@ impl<'a> SlideBuilder<'a> {
                 paragraph.push(' ');
                 paragraph.push_str(text);
             }
-        } else if self.title_found && s.subtitle.is_empty() && s.blocks.is_empty() {
+        } else if self.title_found
+            && s.subtitle.is_empty()
+            && s.blocks.is_empty()
+            && s.steps.is_empty()
+        {
             s.subtitle = text.to_string();
             return;
         } else {
@@ -594,22 +1077,38 @@ impl<'a> SlideBuilder<'a> {
 
     fn flush_quote(&mut self) {
         if !self.quote.is_empty() {
-            let lines = std::mem::take(&mut self.quote);
+            let mut lines = std::mem::take(&mut self.quote);
+            let callout = callout_marker(&lines[0]);
+            if callout.is_some() {
+                lines.remove(0);
+            }
+            let quote = BlockQuote { lines, callout };
+            if let Some(col) = self.column_mut() {
+                col.items.push(ColumnItem::Quote(col.quotes.len()));
+                col.quotes.push(quote);
+                return;
+            }
             let s = &mut self.slide;
             s.blocks.push(Block::Quote(s.block_quotes.len()));
-            s.block_quotes.push(BlockQuote { lines });
+            s.block_quotes.push(quote);
         }
     }
 
     fn flush_table(&mut self) {
         if let Some(t) = self.table.take().filter(|t| t.has_separator) {
-            let s = &mut self.slide;
-            s.blocks.push(Block::Table(s.tables.len()));
-            s.tables.push(Table {
+            let table = Table {
                 headers: t.headers,
                 alignments: t.alignments,
                 rows: t.rows,
-            });
+            };
+            if let Some(col) = self.column_mut() {
+                col.items.push(ColumnItem::Table(col.tables.len()));
+                col.tables.push(table);
+                return;
+            }
+            let s = &mut self.slide;
+            s.blocks.push(Block::Table(s.tables.len()));
+            s.tables.push(table);
         }
     }
 
@@ -620,10 +1119,45 @@ impl<'a> SlideBuilder<'a> {
         self.slide.blocks.push(block);
     }
 
+    /// Applies a deck template, or else a built-in one, as if its directives
+    /// were written here.
+    fn template(&mut self, name: &str) {
+        let directives: Vec<(String, Option<String>)> = match self.templates.get(name) {
+            Some(own) => own.clone(),
+            None => match builtin_template(name) {
+                Some(builtin) => builtin
+                    .iter()
+                    .map(|&(k, v)| (k.to_string(), v.map(str::to_string)))
+                    .collect(),
+                None => {
+                    self.warn(format!("unknown template '{name}'"));
+                    return;
+                }
+            },
+        };
+        for (directive, value) in directives.iter().filter(|(d, _)| d != "template") {
+            self.directive(directive, value.as_deref());
+        }
+    }
+
+    /// Tags column items added since the last pause with the pause count.
+    fn sync_column_pauses(&mut self) {
+        let pauses = self
+            .slide
+            .steps
+            .iter()
+            .filter(|s| matches!(s, Step::Pause(_)))
+            .count();
+        for col in &mut self.columns.contents {
+            col.pauses_before.resize(col.items.len(), pauses);
+        }
+    }
+
     fn finish(mut self) -> Slide {
         self.close_open_block();
         self.flush_quote();
         self.flush_table();
+        self.sync_column_pauses();
         self.slide.notes = self.notes.join("\n").trim().to_string();
         if !self.image.path.as_os_str().is_empty() {
             self.slide.image = Some(self.image);
