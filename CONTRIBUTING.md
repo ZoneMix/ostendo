@@ -12,6 +12,7 @@ cargo build --release
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+scripts/suppression-ratchet.sh
 for deck in presentations/examples/*.md; do cargo run -q -- --validate "$deck"; done
 ```
 
