@@ -1154,7 +1154,7 @@ impl<'a> SlideBuilder<'a> {
         let shows_as_link = !IMAGE_RE.is_match(line)
             && INLINE_IMAGE_RE
                 .find_iter(line)
-                .any(|m| line[..m.start()].matches('`').count() % 2 == 0);
+                .any(|m| line[..m.start()].matches('`').count().is_multiple_of(2));
         if shows_as_link {
             self.warn("an image must be alone on its line to show".to_string());
         }
