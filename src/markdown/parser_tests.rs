@@ -130,6 +130,9 @@ fn slide_directives() {
             s.section == "Code Execution"
         }),
         ("<!-- ascii_title -->", |s| s.ascii_title),
+        ("<!-- ascii_title -->\n<!-- ascii_title: false -->", |s| {
+            !s.ascii_title
+        }),
         ("<!-- font_size: -3 -->", |s| s.font_size == Some(-3)),
         ("<!-- font_size: 99 -->", |s| s.font_size == Some(20)),
         ("<!-- text_scale: 3 -->", |s| s.text_scale == Some(3)),
@@ -350,6 +353,21 @@ fn preamble_is_stored_per_language() {
     let slide = &parse(src)[0];
     assert_eq!(slide.code_preambles["python"], "import math");
     assert_eq!(slide.code_blocks[0].code, "print(math.pi)");
+}
+
+#[test]
+fn directive_values_without_effect_are_reported() {
+    for directive in [
+        "ascii_title: maybe",
+        "loop_animation: sparkle(figlt)",
+        "image_color: reddish",
+    ] {
+        let warning = directive.split_once(": ").map(|(_, v)| format!("'{v}'"));
+        assert_warns(
+            &format!("# T\n<!-- {directive} -->"),
+            &[(2, &warning.unwrap())],
+        );
+    }
 }
 
 #[test]

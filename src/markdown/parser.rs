@@ -260,7 +260,13 @@ fn parse_clamped(value: &str, min: i64, max: i64) -> Option<i64> {
 /// `sparkle` or `sparkle(figlet)`.
 fn parse_loop_directive(value: &str) -> Option<(LoopAnimation, Option<String>)> {
     let (name, target) = match value.split_once('(') {
-        Some((name, rest)) => (name, Some(rest.strip_suffix(')')?.to_string())),
+        Some((name, rest)) => {
+            let target = rest.strip_suffix(')')?;
+            if !matches!(target, "figlet" | "image") {
+                return None;
+            }
+            (name, Some(target.to_string()))
+        }
         None => (value, None),
     };
     Some((parse_loop_animation(name)?, target))
@@ -279,8 +285,9 @@ fn slide_directive(s: &mut Slide, name: &str, value: Option<&str>) -> Option<boo
             !v.is_empty()
         }
         "ascii_title" => {
-            s.ascii_title = true;
-            true
+            let on = value.map_or(Some(true), parse_bool);
+            s.ascii_title = on.unwrap_or(s.ascii_title);
+            on.is_some()
         }
         "font_size" => set(&mut s.font_size, parse_clamped(v, -20, 20).map(|n| n as i8)),
         "text_scale" => set(&mut s.text_scale, parse_clamped(v, 1, 7).map(|n| n as u8)),
@@ -1044,6 +1051,9 @@ impl<'a> SlideBuilder<'a> {
     /// Image directives after a column image apply to that image.
     fn image_directive(&mut self, name: &str, v: &str) -> bool {
         let scale = parse_clamped(v, 1, 100).map(|n| n as u8);
+        if name == "image_color" && crate::theme::colors::hex_to_color(v).is_none() {
+            return false;
+        }
         if let Some(img) = self.column_mut().and_then(|c| c.image.as_mut()) {
             return match name {
                 "image_scale" => set(&mut img.scale, scale),
