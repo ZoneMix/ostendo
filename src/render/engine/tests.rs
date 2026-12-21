@@ -462,3 +462,17 @@ fn a_reload_applies_the_shown_slides_fullscreen_directive() {
     let back = bar_after(&mut p, deck.to_string());
     assert!(back.contains(" / 3"), "{back}");
 }
+
+#[test]
+fn code_runs_from_the_first_block_after_a_reload_shows_another_slide() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let block = |word: &str| format!("```sh +exec\necho {word}\n```\n");
+    let deck = format!("# A\n{0}{0}---\n# B\n{1}{1}", block("a"), block("b"));
+    let mut p = presenter_at(&deck, path.clone());
+    p.exec_block = 1;
+    std::fs::write(&path, format!("{deck}\nedited")).unwrap();
+    p.reload();
+    p.execute_code();
+    assert_eq!((p.current, p.exec_block), (1, 0));
+}

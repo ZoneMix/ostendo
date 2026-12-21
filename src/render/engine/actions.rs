@@ -107,6 +107,8 @@ impl Presenter {
             Some(i) => {
                 if i.min(last) != self.current {
                     self.scroll = 0;
+                    self.notes_scroll = 0;
+                    self.exec_block = 0;
                 }
                 self.current = i.min(last);
                 self.step = self.slides[self.current].steps.len();
