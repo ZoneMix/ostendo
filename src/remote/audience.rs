@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -22,7 +22,9 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use super::server::{header, peek_head, reject, run_in_background, serve_page, PRE_AUTH_TIMEOUT};
+use super::server::{
+    header, peek_head, reject, run_in_background, serve_page, show_latest, PRE_AUTH_TIMEOUT,
+};
 use super::RemoteCommand;
 
 const VOTE_HTML: &str = include_str!("vote.html");
@@ -160,21 +162,10 @@ struct Vote {
 async fn handle_voter(
     ws: WebSocketStream<TcpStream>,
     commands: mpsc::Sender<RemoteCommand>,
-    mut polls: watch::Receiver<String>,
+    polls: watch::Receiver<String>,
 ) {
-    let (mut sink, mut incoming) = ws.split();
-    let shown = polls.clone();
-    let forward = tokio::spawn(async move {
-        loop {
-            let poll = polls.borrow_and_update().clone();
-            if sink.send(Message::Text(poll.into())).await.is_err() {
-                break;
-            }
-            if polls.changed().await.is_err() {
-                break;
-            }
-        }
-    });
+    let (sink, mut incoming) = ws.split();
+    let forward = tokio::spawn(show_latest(sink, polls.clone()));
 
     let mut voted = HashSet::new();
     while let Some(Ok(msg)) = incoming.next().await {
@@ -185,7 +176,7 @@ async fn handle_voter(
                 };
                 // Only the poll on screen counts votes, which also keeps `voted`
                 // as small as the deck's list of polls.
-                let open = serde_json::from_str::<serde_json::Value>(&shown.borrow())
+                let open = serde_json::from_str::<serde_json::Value>(&polls.borrow())
                     .is_ok_and(|p| p["id"].as_str() == Some(vote.poll.as_str()));
                 if vote.kind == "vote" && open && voted.insert(vote.poll.clone()) {
                     let _ = commands.send(RemoteCommand::Vote {
@@ -204,6 +195,7 @@ async fn handle_voter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::SinkExt;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;

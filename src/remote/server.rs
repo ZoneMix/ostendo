@@ -13,11 +13,12 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
+use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, watch, Semaphore};
 use tokio_tungstenite::tungstenite::handshake::server::{
     Callback, ErrorResponse, Request, Response,
 };
@@ -73,8 +74,7 @@ fn spawn(
     token: Option<String>,
     commands: mpsc::Sender<RemoteCommand>,
 ) -> Result<broadcast::Sender<String>> {
-    let (state_tx, _) = broadcast::channel(64);
-    let states = state_tx.clone();
+    let (state_tx, states) = broadcast::channel(64);
     run_in_background(listener, move |listener| {
         accept_loop(listener, commands, states, token)
     })?;
@@ -103,10 +103,12 @@ where
 async fn accept_loop(
     listener: TcpListener,
     cmd_tx: mpsc::Sender<RemoteCommand>,
-    states: broadcast::Sender<String>,
+    states: broadcast::Receiver<String>,
     token: Option<String>,
 ) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let (latest, _) = watch::channel(String::new());
+    tokio::spawn(keep_latest(states, latest.clone()));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
@@ -115,13 +117,13 @@ async fn accept_loop(
             continue;
         };
         let cmd_tx = cmd_tx.clone();
-        let state_rx = states.subscribe();
+        let shown = latest.subscribe();
         let token = token.clone();
         tokio::spawn(async move {
             if let Ok(Some(ws)) =
                 tokio::time::timeout(PRE_AUTH_TIMEOUT, accept(stream, token)).await
             {
-                handle_websocket(ws, cmd_tx, state_rx).await;
+                handle_websocket(ws, cmd_tx, shown).await;
             }
             drop(permit);
         });
@@ -256,27 +258,44 @@ fn secure_eq(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-/// Pump state broadcasts out and commands in until the client disconnects.
+/// Holds on to the last broadcast: the presenter sends only changes, so a
+/// page that connects between two of them would otherwise have nothing to show.
+async fn keep_latest(mut states: broadcast::Receiver<String>, latest: watch::Sender<String>) {
+    loop {
+        match states.recv().await {
+            Ok(state) => {
+                latest.send_replace(state);
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Sends a page the current message and each one that replaces it.
+pub(super) async fn show_latest(
+    mut sink: SplitSink<WebSocketStream<TcpStream>, Message>,
+    mut shown: watch::Receiver<String>,
+) {
+    loop {
+        let message = shown.borrow_and_update().clone();
+        if !message.is_empty() && sink.send(Message::Text(message.into())).await.is_err() {
+            return;
+        }
+        if shown.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Pump states out and commands in until the client disconnects.
 async fn handle_websocket(
     ws: WebSocketStream<TcpStream>,
     cmd_tx: mpsc::Sender<RemoteCommand>,
-    mut state_rx: broadcast::Receiver<String>,
+    shown: watch::Receiver<String>,
 ) {
-    let (mut sink, mut incoming) = ws.split();
-
-    let forward = tokio::spawn(async move {
-        loop {
-            match state_rx.recv().await {
-                Ok(state) => {
-                    if sink.send(Message::Text(state.into())).await.is_err() {
-                        break;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
+    let (sink, mut incoming) = ws.split();
+    let forward = tokio::spawn(show_latest(sink, shown));
 
     while let Some(Ok(msg)) = incoming.next().await {
         match msg {
@@ -307,11 +326,22 @@ mod tests {
     const TOKEN: &str = "s3cret-token";
 
     fn serve(token: Option<&str>) -> (u16, mpsc::Receiver<RemoteCommand>) {
+        let (port, commands, _states) = serve_states(token);
+        (port, commands)
+    }
+
+    fn serve_states(
+        token: Option<&str>,
+    ) -> (
+        u16,
+        mpsc::Receiver<RemoteCommand>,
+        broadcast::Sender<String>,
+    ) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, commands) = mpsc::channel();
-        spawn(listener, token.map(String::from), tx).unwrap();
-        (port, commands)
+        let states = spawn(listener, token.map(String::from), tx).unwrap();
+        (port, commands, states)
     }
 
     async fn connect(
@@ -363,6 +393,23 @@ mod tests {
         stream.read_to_string(&mut body).await.unwrap();
         assert!(body.starts_with("HTTP/1.1 200 OK"));
         assert!(body.contains("<title>Ostendo Remote</title>"));
+    }
+
+    #[tokio::test]
+    async fn a_page_that_reconnects_is_sent_the_unchanged_state() {
+        let (port, _commands, states) = serve_states(None);
+        let (mut first, _) = connect(port, &[]).await.unwrap();
+        // The presenter sends a state once, and again only when it changes.
+        states.send("state".to_string()).unwrap();
+        let limit = Duration::from_secs(30);
+        let message = tokio::time::timeout(limit, first.next()).await.unwrap();
+        assert_eq!(message.unwrap().unwrap().to_text().unwrap(), "state");
+        drop(first);
+
+        let (mut second, _) = connect(port, &[]).await.unwrap();
+        let message = tokio::time::timeout(limit, second.next()).await;
+        let message = message.expect("the page stays on Connecting...");
+        assert_eq!(message.unwrap().unwrap().to_text().unwrap(), "state");
     }
 
     #[tokio::test]
