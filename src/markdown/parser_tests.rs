@@ -309,6 +309,13 @@ fn fence_info_string() {
             "s",
         ),
         ("```+exec", "", Some(ExecMode::Exec), ""),
+        (
+            "```python {label: \"{a}\"} +exec",
+            "python",
+            Some(ExecMode::Exec),
+            "{a}",
+        ),
+        ("```{1|2} python +pty", "python", Some(ExecMode::Pty), ""),
         ("~~~python", "python", None, ""),
     ];
     for (open, language, exec_mode, label) in cases {
@@ -320,6 +327,21 @@ fn fence_info_string() {
         assert_eq!(block.label, label, "{open}");
         assert_eq!(block.code, "- body", "{open}");
     }
+}
+
+#[test]
+fn ignored_fence_flags_are_reported() {
+    for (open, ignored) in [
+        ("```python +exce", "+exce"),
+        ("```python {1-x}", "{1-x}"),
+        ("```python {label: fib}", "{label: fib}"),
+        ("```diagram style=brackets", "style=brackets"),
+        ("```chart style=column", "style=column"),
+    ] {
+        let warning = format!("ignored '{ignored}' on a code fence");
+        assert_warns(&format!("# T\n{open}\na: 1\n```"), &[(2, &warning)]);
+    }
+    assert_warns("# T\n```rust,ignore title=\"x\" {1,3-4|all}\n```", &[]);
 }
 
 #[test]

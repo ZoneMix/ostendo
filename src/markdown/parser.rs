@@ -441,45 +441,57 @@ fn resolve_path(base_dir: Option<&Path>, path: &str) -> PathBuf {
 }
 
 /// Info string: first word is the language (`diagram` selects the diagram engine), plus
-/// optional `+exec`/`+pty`, `style=<name>`, `{label: "..."}` and `{1,3-5|all}` highlights.
-fn fence_kind(info: &str) -> FenceKind {
-    let mut language = "";
+/// optional `+exec`/`+pty`, `style=<name>`, `{label: "..."}` and `{1,3-5|all}` highlights,
+/// in any order. Also returns the parts that look like one of these but are not.
+fn fence_kind(info: &str) -> (FenceKind, Vec<String>) {
+    let label = FENCE_LABEL_RE
+        .captures(info)
+        .map_or(String::new(), |c| c[1].to_string());
+    let info = FENCE_LABEL_RE.replace(info, " ");
+    let mut highlights = Vec::new();
+    let mut ignored = Vec::new();
+    let mut words = Vec::new();
+    let mut rest = info.as_ref();
+    while let Some((before, after)) = rest.split_once('{') {
+        words.extend(before.split_whitespace());
+        let (group, tail) = after.split_once('}').unwrap_or((after, ""));
+        match parse_highlights(group) {
+            Some(groups) => highlights = groups,
+            None => ignored.push(format!("{{{group}}}")),
+        }
+        rest = tail;
+    }
+    words.extend(rest.split_whitespace());
+
+    let is_flag = |w: &&str| w.starts_with('+') || w.starts_with("style=");
+    let language = words.iter().find(|w| !is_flag(w)).copied().unwrap_or("");
     let mut exec_mode = None;
     let mut style = DiagramStyle::Box;
-    for word in info.split('{').next().unwrap_or("").split_whitespace() {
-        match word {
-            "+exec" => exec_mode = Some(ExecMode::Exec),
-            "+pty" => exec_mode = Some(ExecMode::Pty),
-            "style=bracket" => style = DiagramStyle::Bracket,
-            "style=vertical" => style = DiagramStyle::Vertical,
-            _ if language.is_empty() => language = word,
-            _ => {}
+    let mut columns = false;
+    for word in words.into_iter().filter(is_flag) {
+        match (language, word) {
+            ("diagram", "style=box") => style = DiagramStyle::Box,
+            ("diagram", "style=bracket") => style = DiagramStyle::Bracket,
+            ("diagram", "style=vertical") => style = DiagramStyle::Vertical,
+            ("chart", "style=columns") => columns = true,
+            (_, "+exec") => exec_mode = Some(ExecMode::Exec),
+            (_, "+pty") => exec_mode = Some(ExecMode::Pty),
+            _ => ignored.push(word.to_string()),
         }
     }
-    match language {
-        "diagram" => return FenceKind::Diagram(style),
-        "chart" => {
-            return FenceKind::Chart {
-                columns: info.contains("style=columns"),
-            }
-        }
-        "qr" => return FenceKind::Qr,
-        "poll" => return FenceKind::Poll,
-        _ => {}
-    }
-    FenceKind::Code {
-        language: language.to_string(),
-        label: FENCE_LABEL_RE
-            .captures(info)
-            .map_or(String::new(), |c| c[1].to_string()),
-        exec_mode,
-        highlights: info
-            .split('{')
-            .skip(1)
-            .filter_map(|group| parse_highlights(group.split('}').next()?))
-            .next()
-            .unwrap_or_default(),
-    }
+    let kind = match language {
+        "diagram" => FenceKind::Diagram(style),
+        "chart" => FenceKind::Chart { columns },
+        "qr" => FenceKind::Qr,
+        "poll" => FenceKind::Poll,
+        _ => FenceKind::Code {
+            language: language.to_string(),
+            label,
+            exec_mode,
+            highlights,
+        },
+    };
+    (kind, ignored)
 }
 
 /// `1,3-5|7|all`: groups separated by `|`, each `all` or comma-separated lines
@@ -680,7 +692,10 @@ impl<'a> SlideBuilder<'a> {
         } else if let Some((fence, info)) = Fence::parse(line) {
             self.flush_quote();
             self.flush_table();
-            let kind = fence_kind(info);
+            let (kind, ignored) = fence_kind(info);
+            for part in ignored {
+                self.warn(format!("ignored '{part}' on a code fence"));
+            }
             let lines = Vec::new();
             self.open = Some(OpenBlock::Fence {
                 fence,
