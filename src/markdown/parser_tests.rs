@@ -232,6 +232,13 @@ fn headings_and_rules() {
     assert_eq!(slide.subtitle, "**Sub heading**");
     assert_eq!(slide.paragraphs, ["text", "**Third**", "**Second**"]);
     assert!(slide.bullets.is_empty());
+    let slide = &parse("# C# ##\nsub\n ## In #\n### F#\n## **Bold** part\n### *All*\n > quote")[0];
+    assert_eq!(slide.title, "C#");
+    assert_eq!(
+        slide.paragraphs,
+        ["**In**", "**F#**", "__**Bold** part__", "__*All*__"]
+    );
+    assert_eq!(slide.block_quotes[0].lines, ["quote"]);
 }
 
 #[test]

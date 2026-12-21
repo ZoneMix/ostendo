@@ -23,8 +23,9 @@ pub(crate) static FRONT_MATTER_KV_RE: LazyLock<Regex> =
 pub(crate) static FENCE_LABEL_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r#"\{label:\s*"([^"]*)"\s*\}"#));
 
-/// ATX heading: (1) `#` markers, (2) text.
-pub(crate) static HEADING_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^(#{1,6})\s+(.*?)\s*$"));
+/// ATX heading: (1) `#` markers, (2) text without closing `#`s.
+pub(crate) static HEADING_RE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$"));
 
 /// `![alt](path)`: (1) alt, (2) path.
 pub(crate) static IMAGE_RE: LazyLock<Regex> =
@@ -46,4 +47,4 @@ pub(crate) static TABLE_SEP_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(\s*|[\s:]*-+[\s:]*)(\|[\s:]*-+[\s:]*)+\|?\s*$"));
 
 /// (1) quoted text.
-pub(crate) static BLOCKQUOTE_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^>\s?(.*)$"));
+pub(crate) static BLOCKQUOTE_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^ {0,3}>\s?(.*)$"));

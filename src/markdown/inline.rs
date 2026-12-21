@@ -467,6 +467,10 @@ mod tests {
                 ],
             ),
             ("*a \\* b* c", &[("a * b", "i"), (" c", "")]),
+            (
+                "__**Bold** *part*__",
+                &[("Bold", "b"), (" ", "b"), ("part", "bi")],
+            ),
         ];
         for (input, expected) in cases {
             let expected: Vec<(String, String)> = expected

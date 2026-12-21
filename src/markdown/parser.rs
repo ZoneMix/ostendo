@@ -1081,7 +1081,9 @@ impl<'a> SlideBuilder<'a> {
                 self.title_found = true;
             } else {
                 // Other headings stand alone: shown without markers, never merged with text.
-                self.text(&format!("**{}**", &caps[2]), Flow::Nothing);
+                // The heading's own `**bold**` or `*italic*` nests only in the other marker.
+                let bold = if caps[2].contains('*') { "__" } else { "**" };
+                self.text(&format!("{bold}{}{bold}", &caps[2]), Flow::Nothing);
                 self.flow = Flow::Nothing;
             }
         } else if let Some(caps) = IMAGE_RE.captures(line) {
