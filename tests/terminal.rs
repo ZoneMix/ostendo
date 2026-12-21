@@ -108,3 +108,15 @@ fn a_terminated_talk_restores_the_terminal_and_keeps_its_place() {
     let state = std::fs::read_to_string(talk.state_file()).unwrap();
     assert!(state.contains("\"current_slide\": 1"), "{state}");
 }
+
+#[test]
+fn a_failed_editor_is_reported_and_the_slide_gets_its_font_size_back() {
+    let deck = "# First\n<!-- font_size: 4 -->\n";
+    // An empty VISUAL counts as unset.
+    let mut talk = Talk::start(deck, &[("VISUAL", ""), ("EDITOR", "false")]);
+    let shown = talk.wait_for("First", 0);
+    talk.press("e");
+    let back = talk.wait_for("\x1b[?1049h", shown);
+    talk.wait_for("set_font_size", back);
+    talk.wait_for("false failed (exit status: 1)", back);
+}

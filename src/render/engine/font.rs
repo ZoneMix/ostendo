@@ -108,6 +108,14 @@ impl FontControl {
         (self.applied != Some(size)).then_some(size)
     }
 
+    /// The terminal was sent [`Self::reset_escape`], so a size it had must be
+    /// sent again.
+    pub fn terminal_reset(&mut self) {
+        if self.capability == FontSizeCapability::KittyRemote {
+            self.applied = None;
+        }
+    }
+
     /// Sends a size change to the terminal.
     pub fn apply(&mut self, size: f64, out: &mut impl Write) {
         match self.capability {

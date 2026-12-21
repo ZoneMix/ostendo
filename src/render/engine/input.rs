@@ -140,9 +140,11 @@ impl Presenter {
     /// Opens the current slide in `$VISUAL` / `$EDITOR`, then reloads, which
     /// shows the slide that changed.
     fn edit_slide(&mut self) {
-        let editor = std::env::var("VISUAL")
-            .or_else(|_| std::env::var("EDITOR"))
-            .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_string());
+        let editor = ["VISUAL", "EDITOR"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| if cfg!(windows) { "notepad" } else { "vi" }.to_string());
         let line = self.slides[self.current].line;
         let Some((program, args)) = editor_command(&editor, &self.presentation_path, line) else {
             return;
@@ -150,14 +152,17 @@ impl Presenter {
         let status = super::terminal::hand_over(|| {
             std::process::Command::new(&program).args(&args).status()
         });
-        if let Err(e) = status {
-            self.notify(format!("cannot start {program}: {e}"));
-        }
         // The hand-over reset the font and freed Kitty's images.
+        self.font.terminal_reset();
         let (cols, rows) = crossterm::terminal::size().unwrap_or((self.width, self.height));
         self.resize(cols, rows);
         self.request_font();
         self.reload();
+        match status {
+            Ok(status) if status.success() => {}
+            Ok(status) => self.notify(format!("{program} failed ({status})")),
+            Err(e) => self.notify(format!("cannot start {program}: {e}")),
+        }
     }
 
     fn resize(&mut self, width: u16, height: u16) {
