@@ -45,6 +45,7 @@ static CPP_FN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 pub struct Execution {
     rx: Receiver<Option<String>>,
     cancel: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Execution {
@@ -61,6 +62,11 @@ impl Execution {
 impl Drop for Execution {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+        // On quit the process exits right after this, taking the worker with
+        // it, so wait until the worker has killed the program.
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -106,14 +112,18 @@ pub fn spawn(
         cancel: Arc::clone(&cancel),
         deadline: Instant::now() + TIMEOUT,
     };
-    thread::spawn(move || {
+    let worker = thread::spawn(move || {
         if let Err(e) = job.run() {
             job.sink
                 .send(format!("{STDERR_START}[error] {e}{STDERR_END}"));
         }
         let _ = job.sink.tx.send(None);
     });
-    Ok(Execution { rx, cancel })
+    Ok(Execution {
+        rx,
+        cancel,
+        worker: Some(worker),
+    })
 }
 
 /// Whether `language` (or an alias like `py`, `js`, `c++`) can be run.
@@ -293,7 +303,9 @@ impl Job {
         };
         // Background children may still hold the pipes open.
         proc.kill();
-        proc.join_readers();
+        if !self.cancel.load(Ordering::Relaxed) {
+            proc.join_readers();
+        }
         Ok(result)
     }
 
@@ -673,18 +685,9 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         };
         drop(exec);
-        let alive = || {
-            Command::new("kill")
-                .args(["-0", &pid])
-                .status()
-                .unwrap()
-                .success()
-        };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while alive() {
-            assert!(Instant::now() < deadline, "process {pid} survived drop");
-            thread::sleep(Duration::from_millis(20));
-        }
+        // Checked at once: on quit nothing is left running to kill it later.
+        let kill = Command::new("kill").args(["-0", &pid]).output().unwrap();
+        assert!(!kill.status.success(), "process {pid} survived drop");
     }
 
     #[test]
