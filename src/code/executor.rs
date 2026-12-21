@@ -51,6 +51,11 @@ static LITERALS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Go declarations that a function or method may depend on, so they cannot
+/// stay behind in `main`. A `var` with a value can use one of its locals.
+static GO_ITEM_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(func|type|const)\s|^var\s[^=;\n]*(\n|$)").unwrap());
+
 /// A running (or finished) code execution.
 pub struct Execution {
     rx: Receiver<Option<String>>,
@@ -553,6 +558,50 @@ fn has_main(code: &str, pattern: &str) -> bool {
     Regex::new(pattern).is_ok_and(|main| main.is_match(&mask_literals(code)))
 }
 
+/// Splits a snippet into the parts that must sit outside `main` and the rest,
+/// each in source order. `part` gets the masked code from the start of a
+/// statement and says how many lines it spans and whether to hoist it.
+fn hoist(code: &str, part: impl Fn(&str) -> (usize, bool)) -> (String, String) {
+    let masked = mask_literals(code);
+    let mut masked = masked.as_str();
+    let (mut hoisted, mut body) = (String::new(), String::new());
+    let mut lines = code.lines();
+    while !masked.is_empty() {
+        let (count, outside) = part(masked.trim_start_matches([' ', '\t']));
+        // A last line that is only a comment is masked to nothing.
+        let count = count.max(1);
+        for line in lines.by_ref().take(count) {
+            let out = if outside { &mut hoisted } else { &mut body };
+            out.push_str(line);
+            out.push('\n');
+        }
+        masked = masked
+            .split_inclusive('\n')
+            .take(count)
+            .fold(masked, |rest, line| &rest[line.len()..]);
+    }
+    (hoisted, body)
+}
+
+/// Lines until every bracket is closed and the last line ends in one of
+/// `ends` (or anything, if that is empty).
+fn statement_lines(masked: &str, ends: &[char]) -> usize {
+    let mut depth = 0i64;
+    for (i, line) in masked.lines().enumerate() {
+        for c in line.chars() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth <= 0 && (ends.is_empty() || line.trim_end().ends_with(ends)) {
+            return i + 1;
+        }
+    }
+    masked.lines().count()
+}
+
 /// Splits a snippet into top-level imports, helper items, and body lines.
 fn split_snippet(
     code: &str,
@@ -654,29 +703,26 @@ fn wrap_cpp(code: &str) -> String {
 }
 
 fn wrap_go(code: &str) -> String {
-    if code.contains("func main()") {
+    if has_main(code, r"\bfunc\s+main\s*\(") {
         return code.to_string();
     }
-    let packages = ["fmt", "os", "strings", "strconv", "math", "time", "sort"];
-    let used: Vec<String> = packages
+    let (imports, code) = hoist(code, |rest| {
+        let is_import = rest.starts_with("import ") || rest.starts_with("import(");
+        (statement_lines(rest, &[]), is_import)
+    });
+    let (items, body) = hoist(&code, |rest| {
+        (statement_lines(rest, &[]), GO_ITEM_PATTERN.is_match(rest))
+    });
+    let masked = mask_literals(&code);
+    let used: String = ["fmt", "os", "strings", "strconv", "math", "time", "sort"]
         .iter()
+        .filter(|p| !imports.contains(&format!("\"{p}\"")))
         .filter(|p| {
-            Regex::new(&format!(r"\b{p}\."))
-                .map(|re| re.is_match(code))
-                .unwrap_or(false)
+            Regex::new(&format!(r"(^|[^\w.]){p}\.")).is_ok_and(|used| used.is_match(&masked))
         })
-        .map(|p| format!("import \"{p}\""))
+        .map(|p| format!("import \"{p}\"\n"))
         .collect();
-    let (_, items, body) = split_snippet(code, |_| false, |l| l.starts_with("func "));
-    let imports: Vec<&str> = used.iter().map(String::as_str).collect();
-    assemble(
-        "package main\n\n",
-        &imports,
-        &items,
-        "func main() {\n",
-        &body,
-        "}\n",
-    )
+    format!("package main\n\n{imports}{used}\n{items}func main() {{\n{body}}}\n")
 }
 
 #[cfg(all(test, unix))]
@@ -883,6 +929,25 @@ show(make!(), "{");
 println!("fn main()
 two");"#;
 
+    const GO_ITEMS: &str = r#"// no func main() here
+import (
+    "errors"
+    "fmt"
+)
+type P struct {
+    x int
+}
+const N = 2
+func (p P) times(
+    n int,
+) int {
+    fmt.Println("{ os. func main()")
+    return p.x * n
+}
+fmt.Println(P{N}.times(2))
+fmt.Println(errors.New(`tw` + `o`))
+// prints two"#;
+
     #[test]
     fn bare_snippets_compile_and_run() {
         let cases = [
@@ -906,6 +971,7 @@ two");"#;
             ),
             ("cpp", "cout << 6 * 7 << endl;", "c++", "42"),
             ("go", "fmt.Println(strings.Repeat(\"a\", 3))", "go", "aaa"),
+            ("go", GO_ITEMS, "go", "{ os. func main()|4|two"),
         ];
         for (lang, code, tool, want) in cases {
             if !installed(tool) {
