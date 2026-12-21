@@ -176,6 +176,8 @@ impl Presenter {
             recorder.resize(self.width, self.height);
         }
         self.images.clear();
+        // The cached frame names images that were just freed.
+        self.invalidate();
         self.display.invalidate();
         self.terminal_bg = None;
     }
@@ -725,5 +727,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_kitty_image_is_sent_again_after_a_resize_back_to_the_same_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("pic.png");
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 40, 40, 255]))
+            .save(&png)
+            .unwrap();
+        let mut p = presenter(&format!("# Pic\n![]({})", png.display()));
+        let protocol = crate::terminal::protocols::ImageProtocol::Kitty;
+        p.images = super::super::images::ImageStore::new(protocol, &p.slides);
+        let settle = |p: &mut Presenter| {
+            let mut out = Vec::new();
+            for _ in 0..3 {
+                p.images.wait();
+                p.invalidate();
+                p.render(&mut out).unwrap();
+            }
+            String::from_utf8(out).unwrap()
+        };
+        assert!(settle(&mut p).contains("a=p,"));
+        // As when help changes the font size and closing it changes it back.
+        p.handle_event(Event::Resize(60, 20));
+        let mut out = Vec::new();
+        p.render(&mut out).unwrap();
+        let first = String::from_utf8(out).unwrap();
+        assert!(!first.contains("a=p,"), "placed an image it had just freed");
+        assert!(settle(&mut p).contains("a=t,"));
     }
 }
