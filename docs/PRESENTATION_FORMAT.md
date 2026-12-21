@@ -51,12 +51,12 @@ diagram gives up rows when the slide would otherwise need scrolling;
   items (`- [ ] todo`, `- [x] done`) show a box or a check.
 - Inline: `**bold**`, `*italic*` or `_italic_`, `` `code` ``, `~~strike~~`,
   nestable (`**bold with `code`**`). Underscores inside words (`snake_case`)
-  stay literal.
+  stay literal, and a backslash makes any punctuation literal (`\*`, `\_`, `\[`).
 - Links: `[text](https://…)`, `<https://…>`, and bare `https://…` URLs are
   underlined and clickable in terminals with hyperlink support (Kitty,
   Ghostty, iTerm2, WezTerm, GNOME Terminal, Windows Terminal).
-- Tables: standard pipe tables; `:---`, `:---:`, `---:` set alignment. Wide
-  tables shrink their columns and wrap cells.
+- Tables: standard pipe tables; `:---`, `:---:`, `---:` set alignment, and `\|`
+  is a pipe within a cell. Wide tables shrink their columns and wrap cells.
 - Block quotes: `> text`. A line starting with `— ` or `-- ` is shown as an
   attribution.
 - Callouts (GitHub alert syntax): a quote whose first line is `[!NOTE]`,

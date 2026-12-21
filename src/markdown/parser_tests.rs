@@ -331,6 +331,40 @@ fn tables_keep_alignment_and_empty_cells() {
         [TableAlign::Left, TableAlign::Center, TableAlign::Right]
     );
     assert_eq!(table.rows, [["foo", "m", "1"], ["bar", "", "2"]]);
+
+    let rows = |body: &str| {
+        let table = parse(&format!("# T\n  | a | b |\n  |---|--:|\n{body}"))[0].tables[0].clone();
+        assert_eq!(table.alignments, [TableAlign::Left, TableAlign::Right]);
+        table.rows
+    };
+    let open = &parse("# T\n\na | b\n--- | ---\n1 | 2\n- x | y\n\nx | y")[0];
+    assert_eq!(open.tables[0].headers, ["a", "b"]);
+    assert_eq!(open.tables[0].rows, [["1", "2"]]);
+    assert_eq!(open.bullets[0].text, "x | y");
+    assert_eq!(open.paragraphs, ["x | y"]);
+    for (body, expected) in [
+        ("| - | - |\n| 1 | 2 |", [["-", "-"], ["1", "2"]]),
+        ("| 1 | 2\n| 3 | 4 |", [["1", "2"], ["3", "4"]]),
+        ("| `x \\| y` | \\| |\n| | |", [["`x | y`", "|"], ["", ""]]),
+    ] {
+        assert_eq!(rows(body), expected, "{body}");
+    }
+}
+
+#[test]
+fn table_rows_wider_than_the_header_are_reported() {
+    assert_warns(
+        "# T\n| a | b |\n|---|---|\n| `x | y` | 1 |\n| 1 |",
+        &[(4, "more cells than the header")],
+    );
+}
+
+#[test]
+fn pipe_lines_without_a_separator_row_are_text() {
+    let s = &parse("# T\nsub\n\n| one |\n| two |\n- a\ntext\n|x|\n<!-- pause -->\nend")[0];
+    assert!(s.tables.is_empty());
+    assert_eq!(s.paragraphs, ["| one |", "| two |", "text", "|x|", "end"]);
+    assert_eq!(s.steps, [Step::Pause(5)]);
 }
 
 #[test]
@@ -545,6 +579,7 @@ fn display_math_blocks_and_math_in_titles() {
         "<!-- column_layout: [1, 1] -->\n<!-- column: 1 -->\n$$ \\alpha $$",
     ))[0];
     assert_eq!(s.title, "Area πr²");
+    assert_eq!(parse("# Save \\$5 or $x^2$")[0].title, "Save $5 or x²");
     assert_eq!(
         s.blocks,
         [

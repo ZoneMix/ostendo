@@ -39,11 +39,11 @@ pub(crate) static LIST_ITEM_RE: LazyLock<Regex> =
 pub(crate) static THEMATIC_BREAK_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"));
 
-pub(crate) static TABLE_ROW_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^\|(.+)\|\s*$"));
+pub(crate) static TABLE_ROW_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\|(.+)\|\s*$"));
 
-/// `| :--- | :---: | ---: |`
+/// `| :--- | :---: | ---: |`, the outer pipes optional but not every pipe.
 pub(crate) static TABLE_SEP_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^\|[\s:]*-+[\s:]*(\|[\s:]*-+[\s:]*)*\|\s*$"));
+    LazyLock::new(|| re(r"^(\s*|[\s:]*-+[\s:]*)(\|[\s:]*-+[\s:]*)+\|?\s*$"));
 
 /// (1) quoted text.
 pub(crate) static BLOCKQUOTE_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^>\s?(.*)$"));

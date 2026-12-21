@@ -496,6 +496,8 @@ fn parse_slide(
         builder.at = first_line + i;
         builder.math_closes_below = last_math_close.is_some_and(|end| end > i);
         builder.comment_opens = opens_comment(&lines[i..]);
+        builder.table_starts =
+            line.contains('|') && lines.get(i + 1).is_some_and(|l| TABLE_SEP_RE.is_match(l));
         builder.line(line);
     }
     let unclosed = match &builder.open {
@@ -586,6 +588,8 @@ struct SlideBuilder<'a> {
     list_indents: Vec<usize>,
     /// A later line of the slide ends with `$$`.
     math_closes_below: bool,
+    /// The next line is a table's `| --- |` line, so this one is its header.
+    table_starts: bool,
     /// Where on this line a comment starts that goes on below it.
     comment_opens: Option<usize>,
     /// File line being parsed, for warnings.
@@ -629,6 +633,7 @@ impl<'a> SlideBuilder<'a> {
             table: None,
             list_indents: vec![0],
             math_closes_below: false,
+            table_starts: false,
             comment_opens: None,
             at: 0,
             warnings: Vec::new(),
@@ -1047,7 +1052,12 @@ impl<'a> SlideBuilder<'a> {
             return;
         }
         self.flush_quote();
-        if TABLE_ROW_RE.is_match(line) {
+        let continues_table = self.table.as_ref().is_some_and(|t| {
+            let bare = !t.source.starts_with('|');
+            line.trim_start().starts_with('|')
+                || (bare && line.contains('|') && !LIST_ITEM_RE.is_match(line))
+        });
+        if self.table_starts || continues_table || TABLE_ROW_RE.is_match(line) {
             self.table_row(line);
             return;
         }
@@ -1169,20 +1179,33 @@ impl<'a> SlideBuilder<'a> {
     fn table_row(&mut self, line: &str) {
         let is_separator = TABLE_SEP_RE.is_match(line);
         match &mut self.table {
+            Some(table) if table.has_separator => {
+                let cells = parse_table_cells(line);
+                let extra = cells.len() > table.headers.len();
+                table.rows.push(cells);
+                if extra {
+                    self.warn(
+                        "table row has more cells than the header (write `\\|` for a pipe in a cell)"
+                            .to_string(),
+                    );
+                }
+            }
             Some(table) if is_separator => {
                 table.alignments = parse_table_alignments(line);
                 table.has_separator = true;
             }
-            Some(table) if table.has_separator => table.rows.push(parse_table_cells(line)),
-            None if !is_separator => {
+            // A rule without a header draws nothing.
+            None if is_separator && !self.table_starts => {}
+            _ => {
+                self.flush_table();
                 self.table = Some(TableParseState {
+                    source: line.trim().to_string(),
                     headers: parse_table_cells(line),
                     alignments: Vec::new(),
                     rows: Vec::new(),
                     has_separator: false,
                 });
             }
-            _ => {}
         }
     }
 
@@ -1206,7 +1229,12 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn flush_table(&mut self) {
-        if let Some(t) = self.table.take().filter(|t| t.has_separator) {
+        if let Some(t) = self.table.take() {
+            if !t.has_separator {
+                self.text(&t.source, false);
+                self.paragraph_open = false;
+                return;
+            }
             let table = Table {
                 headers: t.headers,
                 alignments: t.alignments,
