@@ -75,7 +75,8 @@ impl Fence {
 
 /// Splits off a leading `---` block made of `key: value` (or indented) lines. Anything else
 /// after an opening `---` is a slide, so decks that start with a separator keep slide 1.
-/// `# comments` and list items may join a block that sets a known key.
+/// A block that starts with a known key or sets `title` may also hold `# comments` and lists
+/// under a key; without either, a leading `# Heading` is more likely a slide's title.
 pub(super) fn split_front_matter<'a>(
     lines: &'a [&'a str],
 ) -> (Option<&'a [&'a str]>, &'a [&'a str]) {
@@ -85,17 +86,19 @@ pub(super) fn split_front_matter<'a>(
         let rest = &lines[start + 1..];
         if let Some(len) = rest.iter().position(is_separator) {
             let block = &rest[..len];
-            let sets_known_key = |l: &&str| {
-                FRONT_MATTER_KV_RE
-                    .captures(l)
-                    .is_some_and(|c| FRONT_MATTER_KEYS.contains(&&c[1]))
-            };
-            let known = block.iter().any(sets_known_key);
+            let mut filled = block.iter().filter(|l| !l.trim().is_empty());
+            let first_key = filled.next().and_then(|l| FRONT_MATTER_KV_RE.captures(l));
+            let known = first_key.is_some_and(|c| FRONT_MATTER_KEYS.contains(&&c[1]))
+                || block.iter().any(|l| l.starts_with("title:"));
+            let mut in_list = false;
             let is_meta = |l: &&str| {
+                if let Some(caps) = FRONT_MATTER_KV_RE.captures(l) {
+                    in_list = caps[2].trim().is_empty();
+                    return true;
+                }
                 l.trim().is_empty()
                     || l.starts_with(char::is_whitespace)
-                    || FRONT_MATTER_KV_RE.is_match(l)
-                    || (known && l.starts_with(['#', '-']))
+                    || (known && (l.starts_with('#') || (in_list && l.starts_with("- "))))
             };
             if block.iter().all(is_meta) {
                 return (Some(block), &rest[len + 1..]);

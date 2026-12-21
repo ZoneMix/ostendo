@@ -74,7 +74,7 @@ fn unclosed_blocks_keep_content_and_end_with_the_slide() {
 
 #[test]
 fn front_matter_only_for_leading_key_value_block() {
-    let cases: [(&str, &[&str], &str); 6] = [
+    let cases: [(&str, &[&str], &str); 8] = [
         ("---\ntitle: Deck\n---\n# One", &["One"], "Deck"),
         ("\u{feff}---\ntitle: Deck\n---\n# One", &["One"], "Deck"),
         ("---\n# One\n---\n# Two", &["One", "Two"], ""),
@@ -87,6 +87,16 @@ fn front_matter_only_for_leading_key_value_block() {
         (
             "---\n# Agenda\nWhen: 10am\n---\n# Two",
             &["Agenda", "Two"],
+            "",
+        ),
+        (
+            "---\n# My Talk\nauthor: Jane\n---\n# Two",
+            &["My Talk", "Two"],
+            "",
+        ),
+        (
+            "---\ntitle: Not settings\n- point\n---\n# Two",
+            &["", "Two"],
             "",
         ),
     ];
@@ -491,10 +501,12 @@ fn tables_keep_alignment_and_empty_cells() {
     assert_eq!(table.rows, [["foo", "m", "1"], ["bar", "", "2"]]);
 
     let rows = |body: &str| {
-        let table = parse(&format!("# T\n  | a | b |\n  |---|--:|\n{body}"))[0].tables[0].clone();
+        let table = parse(&format!("# T\n| a | b |\n|---|--:|\n{body}"))[0].tables[0].clone();
         assert_eq!(table.alignments, [TableAlign::Left, TableAlign::Right]);
         table.rows
     };
+    let indented = &parse("# T\n- a\n  | h |\n  |---|\n  | 1 |")[0];
+    assert_eq!(indented.tables[0].rows, [["1"]]);
     let open = &parse("# T\n\na | b\n--- | ---\n1 | 2\n- x | y\n\nx | y")[0];
     assert_eq!(open.tables[0].headers, ["a", "b"]);
     assert_eq!(open.tables[0].rows, [["1", "2"]]);
