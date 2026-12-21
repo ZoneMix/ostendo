@@ -44,15 +44,16 @@ impl TerminalGuard {
     }
 }
 
-/// Turns `kill`, a closed window, and a Ctrl+C sent from outside into a normal
-/// quit, which restores the terminal and saves the state.
+/// Turns `kill` and a Ctrl+C sent from outside into a normal quit, which
+/// restores the terminal and saves the state. SIGHUP keeps ending the process:
+/// with the window gone, waiting for a key never returns.
 #[cfg(unix)]
 fn catch_stop_signals() {
     extern "C" fn stop(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
     }
     let handler = stop as extern "C" fn(libc::c_int);
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+    for signal in [libc::SIGTERM, libc::SIGINT] {
         // SAFETY: the handler only stores to an atomic, which is
         // async-signal-safe.
         unsafe { libc::signal(signal, handler as libc::sighandler_t) };
