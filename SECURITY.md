@@ -20,9 +20,13 @@ remote) and hides the Ctrl+E hints.
 Limits on every run:
 
 - 64 KB of source, 1 MB of output, 30 seconds of wall time.
-- stdin is closed; the program cannot read your keyboard.
+- The program cannot read your keyboard: stdin is closed for `+exec` and at
+  end of file for `+pty`.
 - The program gets its own process group (`setsid`); on timeout, on leaving the
   slide, or on quit, the whole group is killed, including background children.
+  A child that moves to a group of its own (`setsid`, or `set -m` in a shell)
+  escapes this, and if Ostendo itself is killed by a signal, as when its
+  terminal window closes, nothing stops the program.
 - Output is displayed through an SGR-only filter: colors survive, but cursor
   movement, OSC, and other escape sequences are dropped, so program output
   cannot rewrite the screen or talk to your terminal.
@@ -60,16 +64,19 @@ temporary directory with a 20 second limit.
 - Listens on every interface (the audience is on your network), on its own
   port, separate from `--remote`.
 - It serves only the voting page and poll: the question, options, and vote
-  counts of the poll on screen, and the theme's colors. No notes, slide
-  content, or controls; the only message it accepts is a vote, and a vote
-  for a poll that is no longer on screen is dropped.
-- One vote per connection for each poll, and the page remembers the vote, but
-  votes are anonymous and not authenticated: someone who reconnects on
-  purpose can vote again. Use polls for a show of hands, not decisions.
-- WebSocket connections must come from the page's own origin; at most 256 at
-  once, dropped after 5 seconds without a handshake; a message over 256 bytes
-  closes the connection before it is buffered. The page has a Content-Security-Policy allowing only its own
-  WebSocket.
+  counts of the poll on screen, the theme's colors, and when this run started
+  (so a page can tell a new run from a refresh). No notes, slide content, or
+  controls; the only message it accepts is a vote, and a vote for a poll that is
+  no longer on screen is dropped.
+- One vote per connection for each poll, and the page remembers the vote for as
+  long as this run lasts, but votes are anonymous and not authenticated: someone
+  who reconnects on purpose can vote again. Use polls for a show of hands, not
+  decisions.
+- WebSocket connections from a browser must come from the page's own origin; at
+  most 256 at once (fewer where `ulimit -n` is low; macOS apps get 256 by
+  default), dropped after 5 seconds without a handshake; a message over 256
+  bytes closes the connection before it is buffered. The page has a
+  Content-Security-Policy allowing only its own WebSocket.
 
 ## Local state
 
