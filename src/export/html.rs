@@ -226,7 +226,7 @@ impl Deck<'_> {
         let class = decoration
             .filter(|name| ["underline", "box", "banner"].contains(name))
             .unwrap_or_default();
-        let title = inline(&slide.title);
+        let title = escape(&slide.title);
         match slide.text_scale {
             Some(scale) => format!(
                 "<h1 class=\"scaled {class}\" style=\"--scale:{scale};--cols:{}\">{title}</h1>\n",

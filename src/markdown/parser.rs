@@ -1179,7 +1179,7 @@ impl<'a> SlideBuilder<'a> {
 
         if let Some(caps) = HEADING_RE.captures(line) {
             if &caps[1] == "#" && !self.title_found {
-                self.slide.title = super::inline::with_math(&caps[2]);
+                self.slide.title = super::inline::plain_text(&caps[2]);
                 self.title_found = true;
             } else {
                 // Other headings stand alone: shown without markers, never merged with text.

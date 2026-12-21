@@ -758,7 +758,14 @@ fn display_math_blocks_and_math_in_titles() {
         "<!-- column_layout: [1, 1] -->\n<!-- column: 1 -->\n$$ \\alpha $$",
     ))[0];
     assert_eq!(s.title, "Area πr²");
-    assert_eq!(parse("# Save \\$5 or $x^2$")[0].title, "Save $5 or x²");
+    let titles = [
+        ("Save \\$5 or $x^2$", "Save $5 or x²"),
+        ("**Bold** \\* `a_b` [link](https://a.b)", "Bold * a_b link"),
+        ("snake_case 2 * 3 * 4", "snake_case 2 * 3 * 4"),
+    ];
+    for (source, title) in titles {
+        assert_eq!(parse(&format!("# {source}"))[0].title, title);
+    }
     assert_eq!(
         s.blocks,
         [

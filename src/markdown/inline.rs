@@ -76,35 +76,15 @@ pub fn parse_inline_formatting(text: &str, base_fg: Color, code_bg: Color) -> Ve
     inline.spans
 }
 
-/// `text` with its math as Unicode and the rest as written, for plain-text
-/// places such as titles.
-pub fn with_math(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let scan = Inline {
-        chars: &chars,
-        fg: Color::Reset,
-        code_bg: Color::Reset,
-        spans: Vec::new(),
-    };
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        match scan.math_at(i, chars.len()) {
-            _ if chars[i..].starts_with(&['\\', '$']) => {
-                out.push('$');
-                i += 2;
-            }
-            Some((tex, next)) => {
-                out += &crate::math::inline(&chars[tex].iter().collect::<String>());
-                i = next;
-            }
-            None => {
-                out.push(chars[i]);
-                i += 1;
-            }
-        }
-    }
-    out
+/// `text` as it reads without its markup, for plain-text places such as titles.
+pub fn plain_text(text: &str) -> String {
+    let spans = parse_inline_formatting(text, Color::Reset, Color::Reset);
+    let texts = spans.iter().map(|span| match span.bg {
+        // Code is padded by a space on each side to fill its background.
+        Some(_) => &span.text[1..span.text.len() - 1],
+        None => &span.text,
+    });
+    texts.collect()
 }
 
 fn is_delimiter(ch: char) -> bool {
