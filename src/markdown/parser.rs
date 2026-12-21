@@ -941,7 +941,11 @@ impl<'a> SlideBuilder<'a> {
                 }
             }
             Some(OpenBlock::Preamble { lang, lines, .. }) => {
-                self.slide.code_preambles.insert(lang, lines.join("\n"));
+                let preamble = self.slide.code_preambles.entry(lang).or_default();
+                if !preamble.is_empty() {
+                    preamble.push('\n');
+                }
+                preamble.push_str(&lines.join("\n"));
             }
             Some(OpenBlock::Math(lines)) => {
                 let tex = lines.join("\n").trim().to_string();

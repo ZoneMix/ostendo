@@ -353,6 +353,8 @@ fn preamble_is_stored_per_language() {
     let slide = &parse(src)[0];
     assert_eq!(slide.code_preambles["python"], "import math");
     assert_eq!(slide.code_blocks[0].code, "print(math.pi)");
+    let twice = "# T\n<!-- preamble_start: c -->\na\n<!-- preamble_end -->\n<!-- preamble_start: c -->\nb\n<!-- preamble_end -->";
+    assert_eq!(parse(twice)[0].code_preambles["c"], "a\nb");
 }
 
 #[test]
