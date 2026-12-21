@@ -400,3 +400,29 @@ fn images_encode_in_the_background_without_moving_the_slide() {
         "the image's cells were held while it encoded"
     );
 }
+
+#[test]
+fn a_reload_that_fails_says_so_and_keeps_the_deck() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let deck = "# One\n---\n# Two";
+    let mut p = presenter_at(deck, path.clone());
+    let mut bar_after = |contents: Option<&[u8]>| {
+        match contents {
+            Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+            None => assert!(!path.exists()),
+        }
+        p.reload();
+        screen(&mut p).pop().unwrap()
+    };
+    let missing = bar_after(None);
+    assert!(missing.contains("cannot reload deck.md"), "{missing}");
+    let binary = bar_after(Some(b"# \xff\xfe"));
+    assert!(binary.contains("cannot reload deck.md"), "{binary}");
+    assert!(binary.contains("1 / 2"), "{binary}");
+    let good = bar_after(Some(deck.as_bytes()));
+    assert!(
+        !good.contains("cannot"),
+        "the message is out of date: {good}"
+    );
+}

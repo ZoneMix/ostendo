@@ -1,11 +1,17 @@
 //! Code execution, hot reload, and the remote-control link.
 
-use crate::presentation::{Block, ExecMode, Poll};
+use anyhow::{ensure, Result};
+
+use crate::presentation::{Block, ExecMode, Poll, PresentationMeta, Slide};
 use crate::remote::{RemoteCommand, StateMessage};
 use crate::theme::colors::color_to_hex;
 
 use super::blocks::ExecOutput;
 use super::Presenter;
+
+/// Starts the notice for a deck that cannot be read, which the next good
+/// reload takes back.
+const RELOAD_FAILED: &str = "cannot reload";
 
 impl Presenter {
     /// Runs the slide's current executable block; once a run has finished,
@@ -71,17 +77,16 @@ impl Presenter {
     /// Re-reads the presentation and shows the first slide whose source
     /// changed, fully built; otherwise keeps the current position.
     pub(crate) fn reload(&mut self) {
-        let Ok(source) = std::fs::read_to_string(&self.presentation_path) else {
-            return;
+        let (meta, slides) = match self.read_deck() {
+            Ok(deck) => deck,
+            Err(e) => {
+                let name = self.presentation_path.file_name().unwrap_or_default();
+                self.notify(format!("{RELOAD_FAILED} {}: {e:#}", name.display()));
+                return;
+            }
         };
-        let Ok((meta, slides)) =
-            crate::markdown::parse_presentation(&source, self.presentation_path.parent())
-        else {
-            return;
-        };
-        if slides.is_empty() {
-            return;
-        }
+        self.notice
+            .take_if(|(text, _)| text.starts_with(RELOAD_FAILED));
         self.accent_override = crate::theme::colors::hex_to_color(&meta.accent);
         self.meta = meta;
         self.images.preload(&slides);
@@ -114,6 +119,14 @@ impl Presenter {
         self.apply_slide_theme();
         self.request_font();
         self.invalidate();
+    }
+
+    fn read_deck(&self) -> Result<(PresentationMeta, Vec<Slide>)> {
+        let source = std::fs::read_to_string(&self.presentation_path)?;
+        let (meta, slides) =
+            crate::markdown::parse_presentation(&source, self.presentation_path.parent())?;
+        ensure!(!slides.is_empty(), "it has no slides");
+        Ok((meta, slides))
     }
 
     /// Moves the slide selected in the overview one place later (or earlier)
