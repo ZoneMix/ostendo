@@ -159,6 +159,14 @@ pub(super) fn split_slides(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
 /// and separators included, is left as written. `None` when there is no such
 /// pair.
 pub fn swap_adjacent_slides(source: &str, first: usize) -> Option<String> {
+    if let Some(source) = source.strip_prefix('\u{feff}') {
+        return swap_adjacent_slides(source, first).map(|out| format!("\u{feff}{out}"));
+    }
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let raw: Vec<&str> = source.split_inclusive('\n').collect();
     let lines: Vec<&str> = raw
         .iter()
@@ -176,7 +184,7 @@ pub fn swap_adjacent_slides(source: &str, first: usize) -> Option<String> {
     let text = |r: &std::ops::Range<usize>| {
         let mut t = raw[r.clone()].concat();
         if !t.ends_with('\n') {
-            t.push('\n');
+            t.push_str(newline);
         }
         t
     };
@@ -185,8 +193,8 @@ pub fn swap_adjacent_slides(source: &str, first: usize) -> Option<String> {
     out.push_str(&raw[a.end..b.start].concat());
     out.push_str(&text(&a));
     out.push_str(&raw[b.end..].concat());
-    if !source.ends_with('\n') && out.ends_with('\n') {
-        out.pop();
+    if !source.ends_with('\n') && out.ends_with(newline) {
+        out.truncate(out.len() - newline.len());
     }
     Some(out)
 }
@@ -208,10 +216,12 @@ mod tests {
             "the last slide keeps the file's missing final newline"
         );
         assert!(swap_adjacent_slides(deck, 2).is_none());
-        let crlf = "# A\r\n---\r\n# B\r\n";
-        assert_eq!(
-            swap_adjacent_slides(crlf, 0).unwrap(),
-            "# B\r\n---\r\n# A\r\n"
-        );
+        for (deck, swapped) in [
+            ("# A\r\n---\r\n# B\r\n", "# B\r\n---\r\n# A\r\n"),
+            ("# A\r\n---\r\n# B", "# B\r\n---\r\n# A"),
+            ("\u{feff}# A\n---\n# B\n", "\u{feff}# B\n---\n# A\n"),
+        ] {
+            assert_eq!(swap_adjacent_slides(deck, 0).unwrap(), swapped);
+        }
     }
 }
