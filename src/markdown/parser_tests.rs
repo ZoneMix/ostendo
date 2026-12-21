@@ -821,12 +821,26 @@ fn a_comment_that_ends_early_or_never_is_reported() {
         leak,
         &[
             (3, "inside the comment from line 2"),
-            (5, "`-->` without a `<!--`"),
+            (5, "`-->` outside a comment"),
         ],
     );
-    let one_line = "# T\n<!-- notes: a <!-- pause --> secret -->\n- b";
-    assert_warns(one_line, &[(2, "inside the comment from line 2")]);
-    assert!(parse(one_line)[0].paragraphs.is_empty() && parse(one_line)[0].subtitle.is_empty());
+    for (comment, warning) in [
+        (
+            "<!-- notes: a <!-- pause --> secret -->",
+            "inside the comment from line 2",
+        ),
+        ("<!-- notes: a --> b, secret -->", "`-->` outside a comment"),
+        ("<!-- notes: a\nb --> secret", "is hidden"),
+    ] {
+        let src = format!("# T\n{comment}\n- b");
+        let at = 1 + comment.lines().count();
+        assert_warns(&src, &[(at, warning)]);
+        let s = &parse(&src)[0];
+        assert!(
+            s.paragraphs.is_empty() && s.subtitle.is_empty(),
+            "{comment}"
+        );
+    }
     assert_warns(
         "# T\n<!-- notes: hidden\n- b",
         &[(2, "comment has no closing `-->`")],
@@ -851,7 +865,7 @@ fn text_and_comments_share_a_line() {
         "- a <!-- notes: two -->\n",
         "<!-- pause --> - b\n",
         "- c <!-- pause -->\n",
-        "- d <!-- notes: three\nfour --> end\n",
+        "- d <!-- notes: three\nfour -->\nend\n",
         "- `<!-- pause -->` and a <!-- b\n\n",
         "- e",
     ))[0];

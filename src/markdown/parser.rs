@@ -611,6 +611,9 @@ enum FenceKind {
     Poll,
 }
 
+const STRAY_END: &str =
+    "`-->` outside a comment: the comment before it ended at an earlier `-->`, so text between them may show on the slide";
+
 /// What the previous line leaves open for a text line to continue.
 #[derive(Clone, Copy, PartialEq)]
 enum Flow {
@@ -731,7 +734,8 @@ impl<'a> SlideBuilder<'a> {
         let mut after = Vec::new();
         let mut from = 0;
         let mut leading = false;
-        for (start, end) in comments(line) {
+        let mut found = comments(line).into_iter().peekable();
+        while let Some((start, end)) = found.next() {
             let Some(end) = end.or(self.comment_opens.map(|_| line.len())) else {
                 break;
             };
@@ -744,9 +748,15 @@ impl<'a> SlideBuilder<'a> {
             } else {
                 after.push(comment);
             }
-            if comment.ends_with("-->") && comment[4..].contains("<!--") {
+            let nested = comment.ends_with("-->") && comment[4..].contains("<!--");
+            let stray = found.peek().is_none() && line[end..].trim_end().ends_with("-->");
+            if nested {
                 self.warn_nested(self.at);
-                // Most likely more of the comment.
+            } else if stray {
+                self.warn(STRAY_END.to_string());
+            }
+            if nested || stray {
+                // The rest is most likely more of the comment.
                 from = line.len();
                 break;
             }
@@ -755,7 +765,7 @@ impl<'a> SlideBuilder<'a> {
         let text = if leading { text.trim() } else { &text };
         if from == 0 || !text.is_empty() {
             if text.trim_end().ends_with("-->") {
-                self.warn("`-->` without a `<!--` before it shows on the slide".to_string());
+                self.warn(STRAY_END.to_string());
             }
             self.content(text, flow);
         }
@@ -819,10 +829,9 @@ impl<'a> SlideBuilder<'a> {
         }
         if let Some(end) = end {
             self.open = None;
-            let rest = line[end + 3..].trim();
-            // After a nested `<!--` this is most likely more of the comment.
-            if !rest.is_empty() && !nested {
-                self.line(rest);
+            // Text here is more likely what the author still took for the comment than content.
+            if !line[end + 3..].trim().is_empty() && !nested {
+                self.warn("text after the `-->` of a longer comment is hidden".to_string());
             }
         }
     }
