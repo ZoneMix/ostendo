@@ -66,7 +66,7 @@ fn parse_front_matter(lines: &[&str], first_line: usize) -> PresentationMeta {
     // Inside `templates:`, an indented `name:` starts a template and deeper
     // `directive: value` lines fill it.
     let mut in_templates = false;
-    let mut template: Option<String> = None;
+    let mut template: Option<(usize, String)> = None;
     for (i, line) in lines.iter().enumerate() {
         let Some(caps) = FRONT_MATTER_KV_RE.captures(line.trim()) else {
             continue;
@@ -77,15 +77,19 @@ fn parse_front_matter(lines: &[&str], first_line: usize) -> PresentationMeta {
                 message: msg,
             })
         };
-        let val = caps[2].trim().trim_matches('"').to_string();
-        let indented = line.starts_with([' ', '\t']);
+        let val = front_matter_value(&caps[2]).to_string();
+        let indent = line.len() - line.trim_start().len();
+        let indented = indent > 0;
         if indented && in_templates {
-            if val.is_empty() {
-                template = Some(caps[1].to_string());
-                meta.templates.entry(caps[1].to_string()).or_default();
-            } else if let Some(name) = &template {
-                let entry = meta.templates.entry(name.clone()).or_default();
-                entry.push((caps[1].to_string(), Some(val)));
+            match &template {
+                Some((name_indent, name)) if indent > *name_indent => {
+                    let entry = meta.templates.entry(name.clone()).or_default();
+                    entry.push((caps[1].to_string(), (!val.is_empty()).then_some(val)));
+                }
+                _ => {
+                    template = Some((indent, caps[1].to_string()));
+                    meta.templates.entry(caps[1].to_string()).or_default();
+                }
             }
             continue;
         }
@@ -144,7 +148,22 @@ fn parse_front_matter(lines: &[&str], first_line: usize) -> PresentationMeta {
     meta
 }
 
-const FRONT_MATTER_KEYS: &[&str] = &[
+/// A value without its quotes or a trailing ` # comment`.
+fn front_matter_value(raw: &str) -> &str {
+    let raw = raw.trim();
+    let quoted = ['"', '\''].iter().find_map(|&quote| {
+        let (inner, rest) = raw.strip_prefix(quote)?.split_once(quote)?;
+        let rest = rest.trim();
+        (rest.is_empty() || rest.starts_with('#')).then_some(inner)
+    });
+    quoted.unwrap_or_else(|| {
+        // The spaces keep `#88c0d0` and `Rust #1` whole.
+        let end = raw.find(" # ").unwrap_or(raw.len());
+        raw[..end].trim_end()
+    })
+}
+
+pub(super) const FRONT_MATTER_KEYS: &[&str] = &[
     "title",
     "author",
     "date",

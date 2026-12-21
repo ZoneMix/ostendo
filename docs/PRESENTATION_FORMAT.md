@@ -24,6 +24,9 @@ duration: 25m
 ---
 ```
 
+Values may be quoted, and `#` starts a comment, after a value only with a space
+on each side.
+
 | Key | Effect |
 |---|---|
 | `title` | Shown in the status bar and used as the exported document title |

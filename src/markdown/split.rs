@@ -1,6 +1,7 @@
 //! Deck-level structure: the front matter block and `---` slide boundaries.
 
 use super::comments::{comment_ends_in, opens_comment};
+use super::parser::FRONT_MATTER_KEYS;
 use super::regex_patterns::FRONT_MATTER_KV_RE;
 
 /// A ```` ``` ```` or `~~~` fence marker (3+ characters), indented under a list item or not.
@@ -74,6 +75,7 @@ impl Fence {
 
 /// Splits off a leading `---` block made of `key: value` (or indented) lines. Anything else
 /// after an opening `---` is a slide, so decks that start with a separator keep slide 1.
+/// `# comments` and list items may join a block that sets a known key.
 pub(super) fn split_front_matter<'a>(
     lines: &'a [&'a str],
 ) -> (Option<&'a [&'a str]>, &'a [&'a str]) {
@@ -83,10 +85,17 @@ pub(super) fn split_front_matter<'a>(
         let rest = &lines[start + 1..];
         if let Some(len) = rest.iter().position(is_separator) {
             let block = &rest[..len];
+            let sets_known_key = |l: &&str| {
+                FRONT_MATTER_KV_RE
+                    .captures(l)
+                    .is_some_and(|c| FRONT_MATTER_KEYS.contains(&&c[1]))
+            };
+            let known = block.iter().any(sets_known_key);
             let is_meta = |l: &&str| {
                 l.trim().is_empty()
                     || l.starts_with(char::is_whitespace)
                     || FRONT_MATTER_KV_RE.is_match(l)
+                    || (known && l.starts_with(['#', '-']))
             };
             if block.iter().all(is_meta) {
                 return (Some(block), &rest[len + 1..]);

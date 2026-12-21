@@ -74,11 +74,21 @@ fn unclosed_blocks_keep_content_and_end_with_the_slide() {
 
 #[test]
 fn front_matter_only_for_leading_key_value_block() {
-    let cases: [(&str, &[&str], &str); 4] = [
+    let cases: [(&str, &[&str], &str); 6] = [
         ("---\ntitle: Deck\n---\n# One", &["One"], "Deck"),
         ("\u{feff}---\ntitle: Deck\n---\n# One", &["One"], "Deck"),
         ("---\n# One\n---\n# Two", &["One", "Two"], ""),
         ("---\n---\n# One", &["One"], ""),
+        (
+            "---\n# settings\ntitle: Deck\ntags:\n- a\n---\n# One",
+            &["One"],
+            "Deck",
+        ),
+        (
+            "---\n# Agenda\nWhen: 10am\n---\n# Two",
+            &["Agenda", "Two"],
+            "",
+        ),
     ];
     for (src, expected, deck_title) in cases {
         let (meta, slides) = parse_presentation(src, None).unwrap();
@@ -99,6 +109,17 @@ fn front_matter_fields() {
     assert_eq!(meta.transition, "fade");
     assert_eq!(meta.theme.as_deref(), Some("nord"));
     assert_eq!(titles(&slides), ["First Slide"]);
+
+    for (value, title) in [
+        ("'Single: quoted'", "Single: quoted"),
+        ("\"Rust: a # b\" # why", "Rust: a # b"),
+        ("Rust #1 # why", "Rust #1"),
+        ("\"Fast\" and 'safe'", "\"Fast\" and 'safe'"),
+        ("It's", "It's"),
+    ] {
+        let src = format!("---\r\ntitle: {value}\r\n---\r\n# One");
+        assert_eq!(parse_presentation(&src, None).unwrap().0.title, title);
+    }
 }
 
 #[test]
@@ -555,7 +576,7 @@ fn pauses_inside_columns_tag_the_items_after_them() {
 fn templates_apply_their_directives_where_they_appear() {
     let src = concat!(
         "---\ntitle: T\ntemplates:\n  divider:\n    align: center\n    title_decoration: box\n",
-        "  title:\n    align: top\n---\n",
+        "  title:\n    ascii_title:\n    align: hcenter\n---\n",
         "# A\n<!-- template: divider -->\n<!-- title_decoration: underline -->\n---\n",
         "# B\n<!-- template: closing -->\n---\n",
         "# C\n<!-- template: title -->\n---\n",
@@ -577,8 +598,8 @@ fn templates_apply_their_directives_where_they_appear() {
     assert_eq!(s[1].loop_animations[0].1.as_deref(), Some("figlet"));
     assert_eq!(
         (s[2].alignment, s[2].ascii_title),
-        (Some(SlideAlignment::Top), false),
-        "a deck template replaces the built-in of the same name"
+        (Some(SlideAlignment::HCenter), true),
+        "a deck template replaces the built-in, and may set a directive without a value"
     );
     assert_eq!(meta.warnings[0].message, "unknown template 'nope'");
 }
