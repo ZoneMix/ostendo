@@ -283,6 +283,7 @@ impl Job {
         } else {
             self.spawn_piped(step)?
         };
+        let mut timed_out = false;
         let result = loop {
             if let Some(success) = proc.try_wait()? {
                 break success;
@@ -292,11 +293,7 @@ impl Job {
                 break false;
             }
             if Instant::now() >= self.deadline {
-                proc.kill();
-                self.sink.send(format!(
-                    "{STDERR_START}[timed out after {}s]{STDERR_END}",
-                    TIMEOUT.as_secs()
-                ));
+                timed_out = true;
                 break false;
             }
             thread::sleep(POLL_INTERVAL);
@@ -305,6 +302,12 @@ impl Job {
         proc.kill();
         if !self.cancel.load(Ordering::Relaxed) {
             proc.join_readers();
+        }
+        if timed_out {
+            self.sink.send(format!(
+                "{STDERR_START}[timed out after {}s]{STDERR_END}",
+                TIMEOUT.as_secs()
+            ));
         }
         Ok(result)
     }
@@ -653,6 +656,31 @@ mod tests {
         let exec = spawn("sh", "seq 1 16000", ExecMode::Exec, None, 80).unwrap();
         thread::sleep(3 * DRAIN_GRACE);
         assert_eq!(collect(exec, Duration::from_secs(30)).len(), 16000);
+    }
+
+    #[test]
+    fn the_timeout_notice_follows_the_last_output() {
+        let (tx, rx) = mpsc::channel();
+        // A `Job` of its own, so the test need not wait out `TIMEOUT`.
+        let job = Job {
+            lang: "sh",
+            code: "head -c 900000 /dev/zero | tr '\\0' x; sleep 60".to_string(),
+            pty: false,
+            pty_cols: 80,
+            working_dir: None,
+            sink: Arc::new(Sink {
+                tx,
+                bytes: AtomicUsize::new(0),
+                overflowed: AtomicBool::new(false),
+            }),
+            cancel: Arc::default(),
+            deadline: Instant::now() + Duration::from_secs(3),
+        };
+        job.run().unwrap();
+        drop(job);
+        let lines: Vec<String> = rx.iter().flatten().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].contains("timed out"), "output came last");
     }
 
     #[test]
