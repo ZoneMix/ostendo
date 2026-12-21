@@ -67,8 +67,9 @@ diagram gives up rows when the slide would otherwise need scrolling;
   `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, or `[!CAUTION]` becomes a colored
   panel. Text after the marker replaces the heading: `> [!TIP] Pro move`.
 - Math: `$…$` inside text, `$$…$$` on lines of its own (see [Math](#math)).
-- Images: `![alt](path)`, relative to the markdown file. The alt text becomes a
-  caption in text-based rendering.
+- Images: `![alt](path)` on a line of its own, relative to the markdown file, one
+  per slide (and per column). The alt text becomes a caption in text-based
+  rendering.
 - Code fences, diagrams, and Mermaid blocks (below).
 
 `---` inside a code fence or an HTML comment does not end the slide. A fence

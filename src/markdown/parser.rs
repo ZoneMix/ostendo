@@ -1127,6 +1127,14 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn content(&mut self, line: &str, flow: Flow) {
+        // An odd number of backticks before it means it is quoted as code.
+        let shows_as_link = !IMAGE_RE.is_match(line)
+            && INLINE_IMAGE_RE
+                .find_iter(line)
+                .any(|m| line[..m.start()].matches('`').count() % 2 == 0);
+        if shows_as_link {
+            self.warn("an image must be alone on its line to show".to_string());
+        }
         if let Some(caps) = BLOCKQUOTE_RE.captures(line) {
             self.quote.push(caps[1].to_string());
             return;
@@ -1181,9 +1189,10 @@ impl<'a> SlideBuilder<'a> {
 
     fn image_line(&mut self, alt: &str, path: &str) {
         let path = resolve_path(self.base_dir, path);
-        match self.column_mut() {
+        let replaces = match self.column_mut() {
             Some(col) => {
-                if col.image.is_none() {
+                let replaces = col.image.is_some();
+                if !replaces {
                     col.items.push(ColumnItem::Image);
                 }
                 col.image = Some(ColumnImage {
@@ -1191,14 +1200,20 @@ impl<'a> SlideBuilder<'a> {
                     scale: None,
                     color: None,
                 });
+                replaces
             }
             None => {
-                if !self.slide.blocks.contains(&Block::Image) {
+                let replaces = self.slide.blocks.contains(&Block::Image);
+                if !replaces {
                     self.push_block(Block::Image);
                 }
                 self.image.alt_text = alt.to_string();
                 self.image.path = path;
+                replaces
             }
+        };
+        if replaces {
+            self.warn("a slide or column shows one image: this one replaces the last".to_string());
         }
     }
 

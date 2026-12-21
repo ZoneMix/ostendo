@@ -366,6 +366,28 @@ fn image_directives_and_path_resolution() {
 }
 
 #[test]
+fn image_paths_and_images_that_cannot_show() {
+    for (line, path) in [
+        ("![a](my pic (1).png)", "my pic (1).png"),
+        ("![a](b.png \"Title\")", "b.png"),
+        ("  ![a](b.png 'x')  ", "b.png"),
+    ] {
+        let slide = &parse(&format!("# T\n{line}"))[0];
+        let image = slide.image.as_ref().expect(line);
+        assert_eq!(image.path, Path::new(path), "{line}");
+    }
+    assert_warns("# T\n![a](a.png)\n![b](b.png)", &[(3, "replaces the last")]);
+    assert_warns(
+        "# T\n<!-- column_layout: [1, 1] -->\n<!-- column: 0 -->\n![a](a.png)\n<!-- column: 1 -->\n![b](b.png)\n<!-- reset_layout -->\n![c](c.png)",
+        &[],
+    );
+    assert_warns(
+        "# T\n- ![a](a.png)\n> see ![a](a.png) here\n\nwrite `![a](a.png)`",
+        &[(2, "alone on its line"), (3, "alone on its line")],
+    );
+}
+
+#[test]
 fn columns_route_content_by_column() {
     let slides = parse(
         "# T\n<!-- column_layout: [2, 1] -->\n<!-- column_separator: none -->\n<!-- column: 0 -->\n**Header**\n- a\n**Later**\n- b\n<!-- column: 1 -->\n![i](c.png)\n<!-- image_scale: 40 -->\n| k | v |\n|---|---|\n| a | 1 |\n<!-- column: 1 -->\n> [!TIP]\n> inside\n<!-- column: 5 -->\n- out of range\n<!-- reset_layout -->\n- after\n> outside",

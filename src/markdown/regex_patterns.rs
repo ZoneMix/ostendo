@@ -27,9 +27,14 @@ pub(crate) static FENCE_LABEL_RE: LazyLock<Regex> =
 pub(crate) static HEADING_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$"));
 
-/// `![alt](path)`: (1) alt, (2) path.
-pub(crate) static IMAGE_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$"));
+/// `![alt](path)` or `![alt](path "title")` alone on a line: (1) alt, (2) path, which may
+/// hold spaces and balanced parentheses.
+pub(crate) static IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r#"^\s*!\[([^\]]*)\]\(\s*((?:[^()]|\([^()]*\))+?)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)\s*$"#)
+});
+
+/// `![alt](path)` anywhere in a line.
+pub(crate) static INLINE_IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| re(r"!\[[^\]]*\]\([^)]+\)"));
 
 /// `-`, `*`, `+` or `1.`/`1)` followed by whitespace: (1) indentation, (2) marker, (3) text.
 /// The whitespace keeps `**bold**`, `*emphasis*` and `-5` out of lists.
