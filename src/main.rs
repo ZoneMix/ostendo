@@ -262,8 +262,10 @@ fn run(cli: Cli) -> Result<()> {
             theme.colors.accent = meta.accent.clone();
         }
         match format {
-            ExportFormat::Html => export::html::export_html(&slides, &theme, title, &output)?,
-            ExportFormat::Pdf => export::pdf::export_pdf(&slides, &theme, title, &output)?,
+            ExportFormat::Html => {
+                export::html::export_html(&slides, &meta, &theme, title, &output)?
+            }
+            ExportFormat::Pdf => export::pdf::export_pdf(&slides, &meta, &theme, title, &output)?,
             ExportFormat::Pptx => {
                 export::pptx::export_pptx(&slides, &meta, &theme, title, &output)?
             }

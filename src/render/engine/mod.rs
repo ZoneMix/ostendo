@@ -42,6 +42,7 @@ use crate::render::text::StyledLine;
 use crate::terminal::protocols::{self, TextScaleCapability};
 use crate::theme::{Theme, ThemeRegistry};
 
+pub(crate) use palette::Palette;
 pub use types::PresenterConfig;
 use types::{Mode, SlideFrame};
 

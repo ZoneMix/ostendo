@@ -5,7 +5,7 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::presentation::Slide;
+use crate::presentation::{PresentationMeta, Slide};
 use crate::theme::Theme;
 
 /// Names the browsers go by on `PATH`.
@@ -66,7 +66,13 @@ fn find_browser() -> Option<PathBuf> {
 }
 
 /// Render `slides` to a temporary HTML file and print it to `pdf_path`.
-pub fn export_pdf(slides: &[Slide], theme: &Theme, title: &str, pdf_path: &Path) -> Result<()> {
+pub fn export_pdf(
+    slides: &[Slide],
+    meta: &PresentationMeta,
+    theme: &Theme,
+    title: &str,
+    pdf_path: &Path,
+) -> Result<()> {
     let browser = find_browser().context(
         "no browser found to print the PDF; install Chrome, Chromium, Edge or Brave, \
          or open the HTML export in another browser and print it",
@@ -76,7 +82,7 @@ pub fn export_pdf(slides: &[Slide], theme: &Theme, title: &str, pdf_path: &Path)
         .tempdir()?;
     // Browsers pick the renderer from the extension, so it must be .html.
     let html = dir.path().join("deck.html");
-    super::html::export_html(slides, theme, title, &html)?;
+    super::html::export_html(slides, meta, theme, title, &html)?;
     print(&browser, &html, pdf_path)
 }
 

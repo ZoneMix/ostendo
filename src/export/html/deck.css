@@ -1,0 +1,275 @@
+/* Every length derives from --u, a hundredth of the stage's width, so a slide
+   wraps the same at any size and a --fit found on screen holds in print. */
+:root { --u: min(1vw, 1.7778vh); }
+@supports (height: 1svh) { :root { --u: min(1vw, 1.7778svh); } }
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  background: #000;
+  /* Fonts that also have the box-drawing characters diagrams and math use. */
+  font-family: Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  /* Without it some browsers round letter widths to whole pixels. */
+  text-rendering: geometricPrecision;
+}
+
+.slide {
+  position: fixed;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--page);
+  color: var(--text);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.slide.active, .slide.measuring { display: flex; }
+.stage {
+  flex: none;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto;
+  width: calc(100 * var(--u));
+  height: calc(56.25 * var(--u));
+  padding: calc(4 * var(--u)) calc(8 * var(--u)) calc(3 * var(--u));
+  font-size: calc(2.1 * var(--u));
+  line-height: 1.45;
+}
+
+.flow {
+  container-type: inline-size;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.85em;
+  font-size: calc(1em * var(--fit, 1));
+  overflow-wrap: anywhere;
+}
+.flow > * { flex: none; max-width: 100%; }
+.hcenter .flow { align-items: center; }
+/* Not justify-content: what does not fit would spill over the top, unmeasured. */
+.vcenter .flow > :first-child { margin-top: auto; }
+.vcenter .flow > :last-child { margin-bottom: auto; }
+
+.section { color: var(--muted); }
+.section + h1 { margin-top: -0.4em; }
+h1 {
+  color: var(--accent);
+  font-size: 1.6em;
+  line-height: 1.25;
+}
+h1.scaled {
+  font-size: clamp(1.6em, 100cqw * var(--fit, 1) / var(--cols) / 0.62, 1.6em * var(--scale));
+}
+h1.underline { border-bottom: 0.1em solid; padding-bottom: 0.1em; }
+h1.box { border: 0.07em solid; border-radius: 0.35em; padding: 0.2em 0.7em; }
+.flow > h1.banner {
+  align-self: stretch;
+  padding: 0.15em 0.5em;
+  background: var(--accent);
+  color: var(--bg);
+  text-align: center;
+}
+.subtitle { color: color-mix(in srgb, var(--text) 75%, var(--accent)); }
+
+/* Rows of characters that must keep their columns: shrunk when too wide. */
+.art {
+  --size: 1em;
+  font: inherit;
+  font-size: min(var(--size), 100cqw * var(--fit, 1) / var(--cols) / 0.61);
+  line-height: 1.17;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+h1.art { --size: 1.15em; font-weight: bold; }
+.math { align-self: center; }
+
+a { color: var(--accent); }
+code {
+  font: inherit;
+  background: var(--code-bg);
+  padding: 0 0.3em;
+  border-radius: 0.2em;
+}
+
+ul, ol { list-style: none; }
+li { display: flex; gap: 0.6em; }
+li + li { margin-top: 0.2em; }
+.flow > ul > li.d0:not(:first-child) { margin-top: 0.7em; }
+li.d1 { margin-left: 1.2em; }
+li.d2 { margin-left: 2.4em; }
+li > b { color: var(--accent); }
+li > b.todo { color: var(--muted); }
+
+blockquote { border-left: 0.2em solid var(--accent); padding-left: 0.8em; font-style: italic; }
+.attribution { color: var(--muted); }
+.callout {
+  align-self: stretch;
+  border-left: 0.3em solid var(--tone);
+  background: color-mix(in srgb, var(--bg), var(--tone) 10%);
+  padding: 0.5em 0.9em;
+}
+.callout .heading { color: var(--tone); font-weight: bold; }
+
+.code {
+  align-self: stretch;
+  background: var(--code-bg);
+  border-radius: 0.35em;
+  padding: 0.45em 0 0.75em;
+  /* Long lines shrink a little before they wrap. */
+  font-size: clamp(0.72em, 100cqw * var(--fit, 1) / (var(--cols) + 5) / 0.61, 0.9em);
+}
+.code figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 1em;
+  min-height: 0.3em;
+  padding: 0 1.1em 0.35em;
+  color: var(--muted);
+}
+.code figcaption b { color: var(--accent); }
+.code pre { font: inherit; line-height: 1.4; white-space: pre-wrap; padding: 0 1.1em; }
+.code pre.stepped { padding: 0; }
+.stepped > span { display: block; border-left: 0.25em solid transparent; padding: 0 0.85em; }
+.stepped > .off { opacity: 0.4; }
+.stepped > .on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--code-bg), var(--accent) 12%);
+}
+
+table {
+  border: 0.06em solid var(--muted);
+  border-radius: 0.45em;
+  border-spacing: 0;
+}
+th, td {
+  padding: 0.25em 0.8em;
+  min-width: calc(var(--word) * 0.61em + 1.7em);
+  vertical-align: top;
+}
+th { color: var(--accent); border-bottom: 0.06em solid var(--muted); }
+th + th, td + td { border-left: 0.06em solid var(--muted); }
+
+.chart { align-self: stretch; }
+.chart figcaption { color: var(--muted); margin-bottom: 0.6em; }
+.bars {
+  display: grid;
+  grid-template-columns: fit-content(33%) 1fr auto;
+  gap: 0.35em 0.7em;
+  align-items: center;
+}
+.bars i {
+  width: var(--share);
+  height: 1.1em;
+  background: color-mix(in srgb, var(--accent), var(--text) var(--fade));
+}
+.bars span { text-align: right; }
+.bars b { font-weight: normal; color: var(--muted); }
+.upright .bars {
+  grid-auto-flow: column;
+  grid-template: 11em auto auto / none;
+  grid-auto-columns: minmax(0, max-content);
+  justify-items: center;
+  align-items: start;
+  gap: 0;
+}
+.upright .bars > * { padding: 0 0.8em; text-align: center; }
+.upright .bars > i { align-self: end; width: 3.6em; height: var(--share); padding: 0; margin: 0 0.8em; }
+.upright .bars > span { justify-self: stretch; border-top: 0.06em solid var(--muted); padding-top: 0.2em; }
+.hcenter .upright { align-self: center; }
+
+.poll figcaption { font-weight: bold; margin-bottom: 0.6em; }
+
+/* An image takes the room the text leaves, down to a third of the slide. */
+.flow > .picture {
+  --full: calc(100cqw * var(--scale, 1) * var(--ratio) * var(--fit, 1));
+  flex: 0 1 auto;
+  align-self: center;
+  width: auto;
+  height: var(--full);
+  min-height: min(10em, var(--full));
+}
+.flow > .qr { height: 16em; }
+/* mmdc draws dark lines on nothing, which a dark page would hide. */
+.flow > .plate { background: #f4f4f6; border-radius: 0.35em; padding: 0.6em; }
+.stage > .pinned {
+  width: calc(42 * var(--u) * var(--scale, 1));
+  height: auto;
+  max-height: 100%;
+  margin-left: calc(2.5 * var(--u));
+  object-fit: contain;
+  object-position: top right;
+  align-self: start;
+}
+.missing { color: var(--muted); }
+
+.columns { align-self: stretch; display: grid; gap: 1.5em; }
+.columns > div {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.85em;
+}
+.columns > div > * { max-width: 100%; }
+.columns.ruled > div + div { border-left: 0.06em solid var(--muted); padding-left: 1.5em; }
+.columns > div > p, .columns > div > ul { font-size: calc(1em * var(--scale, 1)); }
+.columns > div > p + p { margin-top: -0.6em; }
+.columns .picture {
+  width: calc(100% * var(--scale, 1));
+  height: auto;
+  max-height: 20em;
+  object-fit: contain;
+  object-position: top left;
+}
+
+footer {
+  grid-column: 1 / -1;
+  padding-top: calc(1 * var(--u));
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Notes take the bottom of the window; the slide shrinks to stay whole. */
+.notes { display: none; }
+body.show-notes .slide:has(.notes) { --u: min(1vw, 1.1556vh); }
+body.show-notes .notes {
+  display: block;
+  flex: 1 1 0;
+  align-self: stretch;
+  overflow: auto;
+  padding: 0.8em 1.2em;
+  background: var(--surface);
+  border-top: 2px solid var(--accent);
+  font-size: max(14px, 1.5 * var(--u));
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+#position { font-size: max(11px, 1.1 * var(--u)); color: var(--muted); }
+#progress { position: fixed; bottom: 0; left: 0; height: 3px; background: var(--accent); }
+#counter { position: fixed; bottom: 0.7em; right: 1em; }
+
+@page { size: 13.333in 7.5in; margin: 0; }
+@media print {
+  :root { --u: 0.13333in; }
+  body { overflow: visible; }
+  .slide {
+    display: flex;
+    position: relative;
+    width: 13.333in;
+    height: 7.5in;
+    overflow: hidden;
+    break-after: page;
+  }
+  .slide:last-of-type { break-after: auto; }
+  body.show-notes .slide:has(.notes) { --u: 0.13333in; }
+  body.show-notes .notes, #position { display: none; }
+}
