@@ -103,6 +103,9 @@ impl Presenter {
         let transmit = self.images.take_outbox();
         if !transmit.is_empty() {
             out.write_all(&transmit)?;
+            if let Some(recorder) = &mut self.recorder {
+                recorder.output(&transmit);
+            }
         }
         let mut frame = Vec::new();
         if self.terminal_bg != Some(self.palette.bg) {

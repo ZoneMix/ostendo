@@ -501,3 +501,24 @@ fn a_reload_applies_a_new_front_matter_theme_unless_another_was_chosen() {
     let mut p = presenter_at("# One", path.clone());
     assert_eq!(edit(&mut p, &deck("nord")), "terminal_green", "--theme");
 }
+
+#[test]
+fn a_recording_contains_the_kitty_images_it_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let (png, cast) = (dir.path().join("pic.png"), dir.path().join("talk.cast"));
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 40, 40, 255]))
+        .save(&png)
+        .unwrap();
+    let mut p = presenter(&format!("# Pic\n![]({})", png.display()));
+    p.images = images::ImageStore::new(ImageProtocol::Kitty, &p.slides);
+    p.recorder = Some(record::Recorder::create(&cast, 60, 20, "Pic").unwrap());
+    for _ in 0..3 {
+        p.images.wait();
+        p.invalidate();
+        p.render(&mut Vec::new()).unwrap();
+    }
+    p.recorder = None;
+    let text = std::fs::read_to_string(&cast).unwrap();
+    let sent = text.find("a=t,").expect("the image data is recorded");
+    assert!(sent < text.find("a=p,").expect("the image is placed"));
+}
