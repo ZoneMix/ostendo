@@ -112,7 +112,7 @@ impl Presenter {
         self.exec = None;
         self.exec_output = None;
         self.apply_slide_theme();
-        self.font.request(Some(self.current));
+        self.request_font();
         self.invalidate();
     }
 
@@ -154,7 +154,6 @@ impl Presenter {
         self.step = self.slides[self.current].steps.len();
         self.overview_sel = if later { sel + 1 } else { sel - 1 };
         self.apply_slide_theme();
-        self.font.request(None);
     }
 
     pub(crate) fn poll_remote(&mut self) {

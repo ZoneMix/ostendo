@@ -44,7 +44,7 @@ impl Presenter {
             (None, None) => None,
         };
         self.apply_slide_theme();
-        self.font.request(Some(idx));
+        self.request_font();
     }
 
     /// The next build step of this slide, or the next slide.

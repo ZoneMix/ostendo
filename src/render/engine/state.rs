@@ -6,12 +6,20 @@ use crate::presentation::rehearsal::{self, clock};
 use crate::theme::Theme;
 
 use super::palette::Palette;
+use super::types::Mode;
 use super::Presenter;
 
 impl Presenter {
     /// Marks the slide frame stale (content, colors, or toggles changed).
     pub(crate) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Schedules the current slide's font size, or the terminal's own while
+    /// help or the overview covers the slide.
+    pub(crate) fn request_font(&mut self) {
+        let covered = matches!(self.mode, Mode::Help | Mode::Overview);
+        self.font.request((!covered).then_some(self.current));
     }
 
     /// Sets the user's theme (`:theme`, `D`, remote); slide overrides still apply.

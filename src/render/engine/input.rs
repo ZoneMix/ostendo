@@ -156,7 +156,7 @@ impl Presenter {
         // The hand-over reset the font and freed Kitty's images.
         let (cols, rows) = crossterm::terminal::size().unwrap_or((self.width, self.height));
         self.resize(cols, rows);
-        self.font.request(Some(self.current));
+        self.request_font();
         self.reload();
     }
 
@@ -200,7 +200,7 @@ impl Presenter {
         match self.mode {
             Mode::Help => {
                 self.mode = Mode::Normal;
-                self.font.request(Some(self.current));
+                self.request_font();
             }
             Mode::Overview => self.overview_key(key),
             Mode::Command | Mode::Goto | Mode::Search => {
@@ -259,19 +259,21 @@ impl Presenter {
             KeyCode::Char('}') => self.resize_notes(5),
             KeyCode::Char('e') => self.edit_slide(),
             KeyCode::Char('/') => self.open_prompt(Mode::Search),
-            KeyCode::Char('?') => {
-                self.mode = Mode::Help;
-                self.font.request(None);
-            }
+            KeyCode::Char('?') => self.open_help(),
             _ => {}
         }
         false
     }
 
+    fn open_help(&mut self) {
+        self.mode = Mode::Help;
+        self.request_font();
+    }
+
     fn open_overview(&mut self) {
         self.overview_sel = self.current;
         self.mode = Mode::Overview;
-        self.font.request(None);
+        self.request_font();
     }
 
     fn open_prompt(&mut self, mode: Mode) {
@@ -345,7 +347,7 @@ impl Presenter {
                 }
             }
             "overview" => self.open_overview(),
-            "help" => self.mode = Mode::Help,
+            "help" => self.open_help(),
             "reload" => self.reload(),
             _ => self.notify(format!("unknown command “{name}”")),
         }
@@ -381,13 +383,13 @@ impl Presenter {
             KeyCode::End => last,
             KeyCode::Enter => {
                 self.mode = Mode::Normal;
-                self.font.request(Some(self.current));
+                self.request_font();
                 self.goto_slide(sel);
                 return;
             }
             KeyCode::Esc | KeyCode::Char('o' | 'q') => {
                 self.mode = Mode::Normal;
-                self.font.request(Some(self.current));
+                self.request_font();
                 return;
             }
             _ => sel,
@@ -451,6 +453,15 @@ mod tests {
             };
             p.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
+    }
+
+    /// Font control that can change sizes; nothing is sent until a frame is drawn.
+    fn sizable_font(slides: &[crate::presentation::Slide]) -> super::super::font::FontControl {
+        super::super::font::FontControl::new(
+            crate::terminal::protocols::FontSizeCapability::GhosttyKeystroke,
+            slides,
+            std::collections::HashMap::new(),
+        )
     }
 
     #[test]
@@ -619,5 +630,26 @@ mod tests {
         assert!(!ran(true, false, true), "the remote needs --remote-exec");
         assert!(ran(true, true, true), "--remote-exec");
         assert!(!ran(false, true, true), "--no-exec wins over --remote-exec");
+    }
+
+    #[test]
+    fn help_and_overview_use_the_terminals_own_font_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.md");
+        let deck = "# One\n<!-- font_size: 4 -->\n---\n# Two\n";
+        std::fs::write(&path, deck).unwrap();
+        for typed in ["?", ":help\n", "o"] {
+            let mut p = presenter_at(deck, path.clone());
+            p.font = sizable_font(&p.slides);
+            p.font.request(None);
+            let own = p.font.take_pending();
+            p.font.request(Some(0));
+            press(&mut p, typed);
+            assert_eq!(p.font.take_pending(), own, "{typed:?}");
+            p.reload();
+            assert_eq!(p.font.take_pending(), own, "{typed:?}, then a reload");
+            press(&mut p, "\n");
+            assert_ne!(p.font.take_pending(), own, "{typed:?} closed");
+        }
     }
 }
