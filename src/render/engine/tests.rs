@@ -439,3 +439,26 @@ fn the_overview_selection_stays_on_a_deck_that_got_shorter() {
     let header = screen(&mut p).remove(0);
     assert!(header.contains("2 / 2"), "{header}");
 }
+
+#[test]
+fn a_reload_applies_the_shown_slides_fullscreen_directive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let deck = "# One\n---\n# Two\n---\n# Three";
+    let mut p = presenter_at(deck, path.clone());
+    let mut bar_after = |p: &mut Presenter, text: String| {
+        std::fs::write(&path, text).unwrap();
+        p.reload();
+        screen(p).pop().unwrap()
+    };
+    let hidden = bar_after(&mut p, deck.replace("Two", "Two\n<!-- fullscreen -->"));
+    assert!(!hidden.contains("2 / 3"), "{hidden}");
+    p.mode = Mode::Overview;
+    p.overview_sel = 0;
+    p.move_slide(true);
+    p.mode = Mode::Normal;
+    let still_hidden = screen(&mut p).pop().unwrap();
+    assert!(!still_hidden.contains(" / 3"), "{still_hidden}");
+    let back = bar_after(&mut p, deck.to_string());
+    assert!(back.contains(" / 3"), "{back}");
+}

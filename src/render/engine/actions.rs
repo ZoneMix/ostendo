@@ -97,6 +97,7 @@ impl Presenter {
             .position(|(new, old)| new.fingerprint != old.fingerprint)
             .or_else(|| (slides.len() > self.slides.len()).then_some(self.slides.len()));
         self.clock_slide();
+        let fullscreen = self.slides[self.current].fullscreen;
         self.slides = slides;
         self.slide_time
             .resize(self.slides.len(), std::time::Duration::ZERO);
@@ -114,6 +115,10 @@ impl Presenter {
                 self.current = self.current.min(last);
                 self.step = self.step.min(self.slides[self.current].steps.len());
             }
+        }
+        let wanted = self.slides[self.current].fullscreen;
+        if wanted != fullscreen {
+            self.fullscreen = wanted.unwrap_or(self.fullscreen_default);
         }
         self.exec = None;
         self.exec_output = None;
@@ -159,6 +164,7 @@ impl Presenter {
             c if c == first + 1 => first,
             c => c,
         };
+        let fullscreen = self.fullscreen;
         self.clock_slide();
         if first + 1 < self.slide_time.len() {
             self.slide_time.swap(first, first + 1);
@@ -166,6 +172,7 @@ impl Presenter {
         self.font.swap(first, first + 1);
         self.reload();
         self.current = current.min(self.slides.len() - 1);
+        self.fullscreen = fullscreen;
         self.step = self.slides[self.current].steps.len();
         self.overview_sel = if later { sel + 1 } else { sel - 1 };
         self.apply_slide_theme();
