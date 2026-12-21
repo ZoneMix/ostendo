@@ -80,12 +80,18 @@ addEventListener('touchend', e => {
   const [t] = e.changedTouches;
   const dx = t.clientX - start.x;
   const dy = t.clientY - start.y;
+  let step;
   if (Math.abs(dx) > 40 && Math.abs(dx) > 2 * Math.abs(dy)) {
-    show(current + (dx < 0 ? 1 : -1));
+    step = dx < 0 ? 1 : -1;
   } else if (Math.hypot(dx, dy) < 10 && e.timeStamp - start.at < 400 && !e.target.closest('a')) {
-    show(current + (t.clientX < innerWidth / 3 ? -1 : 1));
+    step = t.clientX < innerWidth / 3 ? -1 : 1;
+  } else {
+    return;
   }
-}, { passive: true });
+  // Or the click that follows would land on a link of the slide now shown.
+  e.preventDefault();
+  show(current + step);
+}, { passive: false });
 
 addEventListener('hashchange', () => {
   const n = linked();
