@@ -30,15 +30,39 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const STDERR_START: &str = "\x1b[31m";
 const STDERR_END: &str = "\x1b[39m";
 
-static C_FN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(static\s+)?(int|void|char|float|double|long|unsigned|size_t|bool)\s+\**\w+\s*\(")
+const C_MAIN: &str = r"\b(?:int|void|auto)\s+main\s*\(";
+
+/// A `#` line that only declares something; any other may govern statements.
+static C_DECLARING_DIRECTIVE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^#\s*(include|define)\b").unwrap());
+
+/// Everything before a function's `(`: a type and a name, or `Class::Class`.
+static C_FN_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:(?:[\w:]+(?:<[^()]*>)?[\s*&]+)+(?:[\w:]+|operator[^\w\s]+)|\w+::~?\w+)\s*$")
         .unwrap()
 });
 
-static CPP_FN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^(static\s+)?(int|void|char|float|double|long|unsigned|size_t|bool|auto|string|vector<.*>|std::\w+)\s+\**\w+\s*\(",
-    )
+/// What tells the prototype `int f(int n);` from the variable `string s(n);`.
+static C_PARAMETERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:\)|(?:void|const|unsigned|signed|struct|int|char|float|double|long|short|bool|",
+        r"size_t|auto|string|vector|std::\w+)\b\s*[\w*&,)<]|",
+        r"[A-Za-z_][\w:]*(?:<[^()]*>)?\s+[*&]*[A-Za-z_]\w*\s*[,)=])",
+    ))
+    .unwrap()
+});
+
+static C_TYPE_DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(struct|union|enum|class)\b[^=(;]*\{|^(struct|class)\s+\w+\s*;").unwrap()
+});
+
+/// A capitalized constant whose value needs nothing from `main`. Others stay:
+/// a global `size` would clash with `std::size`.
+static C_CONSTANT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:static\s+)?(?:const|constexpr)\s[^=(;]*\b[A-Z]\w*\s*(?:\[[^\]]*\]\s*)*",
+        r"=(?:[^\w(;]|\b\d[\w.]*)*;",
+    ))
     .unwrap()
 });
 
@@ -54,7 +78,7 @@ static LITERALS: LazyLock<Regex> = LazyLock::new(|| {
 /// Go declarations that a function or method may depend on, so they cannot
 /// stay behind in `main`. A `var` with a value can use one of its locals.
 static GO_ITEM_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(func|type|const)\s|^var\s[^=;\n]*(\n|$)").unwrap());
+    LazyLock::new(|| Regex::new(r"^(func|type|const)\s|^var\s+\w[^=;\n]*(\n|$)").unwrap());
 
 /// A running (or finished) code execution.
 pub struct Execution {
@@ -602,60 +626,6 @@ fn statement_lines(masked: &str, ends: &[char]) -> usize {
     masked.lines().count()
 }
 
-/// Splits a snippet into top-level imports, helper items, and body lines.
-fn split_snippet(
-    code: &str,
-    is_import: impl Fn(&str) -> bool,
-    is_item_start: impl Fn(&str) -> bool,
-) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
-    let (mut imports, mut items, mut body) = (Vec::new(), Vec::new(), Vec::new());
-    let mut depth: i64 = 0;
-    let mut in_item = false;
-    for line in code.lines() {
-        let trimmed = line.trim();
-        let delta = trimmed.matches('{').count() as i64 - trimmed.matches('}').count() as i64;
-        if in_item {
-            items.push(line);
-            depth = (depth + delta).max(0);
-            in_item = depth > 0;
-        } else if is_import(trimmed) {
-            imports.push(line);
-        } else if is_item_start(trimmed) {
-            items.push(line);
-            depth = delta.max(0);
-            // A signature whose `{` is on the next line keeps the item open;
-            // a one-line body or a `;` prototype closes it.
-            in_item = depth > 0 || !(trimmed.contains('}') || trimmed.ends_with(';'));
-        } else {
-            body.push(line);
-        }
-    }
-    (imports, items, body)
-}
-
-fn assemble(
-    prelude: &str,
-    imports: &[&str],
-    items: &[&str],
-    main_open: &str,
-    body: &[&str],
-    main_close: &str,
-) -> String {
-    let mut out = String::from(prelude);
-    for line in imports.iter().chain([&""]).chain(items) {
-        out.push_str(line);
-        out.push('\n');
-    }
-    out.push_str(main_open);
-    for line in body {
-        out.push_str("    ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    out.push_str(main_close);
-    out
-}
-
 fn wrap_rust(code: &str) -> String {
     if has_main(code, r"\bfn\s+main\s*\(") {
         return code.to_string();
@@ -665,41 +635,109 @@ fn wrap_rust(code: &str) -> String {
 }
 
 fn wrap_c(code: &str) -> String {
-    if code.contains("int main") || code.contains("void main") {
-        return code.to_string();
-    }
-    let (imports, items, body) = split_snippet(
-        code,
-        |l| l.starts_with("#include"),
-        |l| C_FN_PATTERN.is_match(l),
-    );
-    assemble(
-        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n",
-        &imports,
-        &items,
-        "int main(void) {\n",
-        &body,
-        "    return 0;\n}\n",
-    )
+    let prelude =
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n";
+    wrap_c_family(code, prelude, "int main(void)")
 }
 
 fn wrap_cpp(code: &str) -> String {
-    if code.contains("int main") || code.contains("void main") {
+    let prelude = "#include <iostream>\n#include <vector>\n#include <string>\n#include <algorithm>\n#include <cmath>\nusing namespace std;\n";
+    wrap_c_family(code, prelude, "int main()")
+}
+
+fn wrap_c_family(code: &str, prelude: &str, main: &str) -> String {
+    if has_main(code, C_MAIN) {
         return code.to_string();
     }
-    let (imports, items, body) = split_snippet(
-        code,
-        |l| l.starts_with("#include") || l.starts_with("using "),
-        |l| CPP_FN_PATTERN.is_match(l),
-    );
-    assemble(
-        "#include <iostream>\n#include <vector>\n#include <string>\n#include <algorithm>\n#include <cmath>\nusing namespace std;\n",
-        &imports,
-        &items,
-        "int main() {\n",
-        &body,
-        "    return 0;\n}\n",
-    )
+    // A macro that changes value has to change between the statements using it.
+    let redefines = code.contains("#undef");
+    let (items, body) = hoist(code, |rest| {
+        let (lines, outside) = c_part(rest);
+        (
+            lines,
+            outside && !(redefines && rest.starts_with("#define")),
+        )
+    });
+    format!("{prelude}{items}{main} {{\n{body}    return 0;\n}}\n")
+}
+
+/// The [`hoist`] rule for C and C++.
+fn c_part(rest: &str) -> (usize, bool) {
+    let word = rest
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default();
+    if rest.starts_with(['\r', '\n']) {
+        return (1, false);
+    }
+    if rest.starts_with('#') {
+        return directive_part(rest);
+    }
+    match word {
+        "using" | "typedef" => return (statement_lines(rest, &[';']), true),
+        "namespace" => return (statement_lines(rest, &['}']), true),
+        "template" => {
+            let of_type = Regex::new(r"^template\s*<[^{;]*>\s*(struct|class|union|using)\b")
+                .is_ok_and(|re| re.is_match(rest));
+            let ends: &[char] = if of_type { &[';'] } else { &[';', '}'] };
+            return (statement_lines(rest, ends), true);
+        }
+        "if" | "for" | "while" | "switch" | "do" | "else" | "return" | "case" | "default"
+        | "try" | "catch" | "goto" | "delete" | "new" | "throw" => {
+            return (statement_lines(rest, &[]), false)
+        }
+        _ => {}
+    }
+    if C_TYPE_DEFINITION.is_match(rest) || C_CONSTANT.is_match(rest) {
+        return (statement_lines(rest, &[';']), true);
+    }
+    match c_function(rest) {
+        Some(end) => (statement_lines(rest, &[end]), true),
+        None => (statement_lines(rest, &[]), false),
+    }
+}
+
+/// The character that ends the function definition or prototype `rest`
+/// starts with, if it does.
+fn c_function(rest: &str) -> Option<char> {
+    let (head, after) = rest.split_once('(')?;
+    if !C_FN_HEAD.is_match(head) {
+        return None;
+    }
+    let mut depth = 1;
+    for c in after.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '{' if depth == 0 => return Some('}'),
+            ';' if depth == 0 => return C_PARAMETERS.is_match(after).then_some(';'),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `#include` and `#define` belong outside `main`, as does an `#if` block of
+/// nothing else. A block around statements stays with them.
+fn directive_part(rest: &str) -> (usize, bool) {
+    if !rest.starts_with("#if") {
+        let continued = rest.lines().take_while(|l| l.ends_with('\\')).count();
+        return (continued + 1, C_DECLARING_DIRECTIVE.is_match(rest));
+    }
+    let mut depth = 0;
+    let mut declares = true;
+    for (i, line) in rest.lines().enumerate() {
+        if line.starts_with("#if") {
+            depth += 1;
+        } else if line.starts_with("#endif") {
+            depth -= 1;
+        }
+        declares &= line.is_empty() || line.starts_with('#');
+        if depth == 0 {
+            return (i + 1, declares);
+        }
+    }
+    (rest.lines().count(), false)
 }
 
 fn wrap_go(code: &str) -> String {
@@ -944,9 +982,51 @@ func (p P) times(
     fmt.Println("{ os. func main()")
     return p.x * n
 }
-fmt.Println(P{N}.times(2))
+var (
+    two = N
+)
+fmt.Println(P{N}.times(two))
 fmt.Println(errors.New(`tw` + `o`))
 // prints two"#;
+
+    const C_ITEMS: &str = r#"// no int main() here
+#define TWICE(n) \
+    ((n) * 2)
+typedef struct {
+    int x;
+} P;
+const int ONE = 1;
+P make(
+    int x,
+    int y
+) {
+    printf("{ int main(\n");
+    return (P){x + y + ONE};
+}
+P p = make(TWICE(2), 2);
+printf("%d\n", p.x);
+#ifdef TWICE
+puts("two");
+#endif"#;
+
+    const C_REDEFINITION: &str =
+        "#define N 1\nprintf(\"%d\", N);\n#undef N\n#define N 2\nprintf(\"%d\\n\", N);";
+
+    const CPP_ITEMS: &str = r#"struct Dog {
+    string name;
+};
+template <typename T>
+string braced(T value) {
+    return "{" + to_string(value) + "}";
+}
+ostream& operator<<(ostream& os, const Dog& d) {
+    return os << d.name;
+}
+int n = 3;
+vector<int> v(n, 7);
+cout << v.size() << endl;
+cout << Dog{"Rex"} << endl;
+cout << braced(n + 1) << endl;"#;
 
     #[test]
     fn bare_snippets_compile_and_run() {
@@ -969,6 +1049,9 @@ fmt.Println(errors.New(`tw` + `o`))
                 "cc",
                 "42",
             ),
+            ("c", C_ITEMS, "cc", "{ int main(|7|two"),
+            ("c", C_REDEFINITION, "cc", "12"),
+            ("cpp", CPP_ITEMS, "c++", "3|Rex|{4}"),
             ("cpp", "cout << 6 * 7 << endl;", "c++", "42"),
             ("go", "fmt.Println(strings.Repeat(\"a\", 3))", "go", "aaa"),
             ("go", GO_ITEMS, "go", "{ os. func main()|4|two"),
