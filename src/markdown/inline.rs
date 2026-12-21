@@ -7,7 +7,9 @@
 //!
 //! Math is `$…$` or `$$…$$` (pandoc's rules: `$` opens before non-whitespace and closes after it,
 //! and a closing `$` followed by a letter or digit is not one, so `$5 or $10` and `$HOME/$USER`
-//! stay text); `\$` is a literal dollar sign.
+//! stay text).
+//!
+//! A backslash before ASCII punctuation makes it literal, except in code and math.
 //!
 //! Emphasis follows simplified CommonMark flanking rules: a delimiter run opens only before
 //! non-whitespace and closes only after non-whitespace, `_` never opens or closes inside a
@@ -88,6 +90,10 @@ pub fn with_math(text: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         match scan.math_at(i, chars.len()) {
+            _ if chars[i..].starts_with(&['\\', '$']) => {
+                out.push('$');
+                i += 2;
+            }
             Some((tex, next)) => {
                 out += &crate::math::inline(&chars[tex].iter().collect::<String>());
                 i = next;
@@ -111,8 +117,8 @@ impl Inline<'_> {
         let mut i = start;
         while i < end {
             let ch = self.chars[i];
-            if ch == '\\' && i + 1 < end && self.chars[i + 1] == '$' {
-                plain.push('$');
+            if self.is_escape(i, end) {
+                plain.push(self.chars[i + 1]);
                 i += 2;
                 continue;
             }
@@ -190,8 +196,11 @@ impl Inline<'_> {
         let chars = &self.chars[..end];
         let find = |from: usize, open: char, close: char| {
             let mut depth = 0usize;
-            for (j, &c) in chars.iter().enumerate().skip(from) {
-                if c == open {
+            let mut j = from;
+            while let Some(&c) = chars.get(j) {
+                if self.is_escape(j, end) {
+                    j += 1;
+                } else if c == open {
                     depth += 1;
                 } else if c == close {
                     if depth == 0 {
@@ -199,6 +208,7 @@ impl Inline<'_> {
                     }
                     depth -= 1;
                 }
+                j += 1;
             }
             None
         };
@@ -296,6 +306,10 @@ impl Inline<'_> {
         Some((i + 1..close, close + 1))
     }
 
+    fn is_escape(&self, i: usize, end: usize) -> bool {
+        self.chars[i] == '\\' && i + 1 < end && self.chars[i + 1].is_ascii_punctuation()
+    }
+
     fn run_len(&self, i: usize, end: usize) -> usize {
         self.chars[i..end]
             .iter()
@@ -313,6 +327,10 @@ impl Inline<'_> {
         let mut j = open + len;
         while j < end {
             let c = self.chars[j];
+            if ch != '`' && self.is_escape(j, end) {
+                j += 2;
+                continue;
+            }
             if !is_delimiter(c) {
                 j += 1;
                 continue;
@@ -439,6 +457,16 @@ mod tests {
                 &[("costs $5 or $10 in $HOME/$USER", "")],
             ),
             ("\\$x$ stays", &[("$x$ stays", "")]),
+            (
+                "\\*a\\* \\_b\\_ \\# 1\\. \\\\ C:\\dir `\\*` $\\{x\\}$",
+                &[
+                    ("*a* _b_ # 1. \\ C:\\dir ", ""),
+                    (" \\* ", "c"),
+                    (" ", ""),
+                    ("{x}", "i"),
+                ],
+            ),
+            ("*a \\* b* c", &[("a * b", "i"), (" c", "")]),
         ];
         for (input, expected) in cases {
             let expected: Vec<(String, String)> = expected
@@ -466,6 +494,10 @@ mod tests {
                 link("docs", "https://x.dev"),
                 link("https://a.b", "https://a.b"),
             ]
+        );
+        assert_eq!(
+            links("\\[a](/x) [b\\]](http://x.z)"),
+            [link("b]", "http://x.z")]
         );
         assert_eq!(
             links("(via https://c.d/e?q=1), then http://f.g."),
