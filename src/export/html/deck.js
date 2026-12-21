@@ -13,18 +13,22 @@ function fit(list) {
   });
   let tall = fresh.map(slide => {
     const flow = slide.querySelector('.flow');
-    const ratio = Math.min(flow.clientHeight / flow.scrollHeight, flow.clientWidth / flow.scrollWidth);
+    // A column is a size container, so what sticks out of it does not count
+    // toward the width of the flow.
+    const boxes = [flow, ...flow.querySelectorAll('.columns > div')];
+    const ratio = Math.min(flow.clientHeight / flow.scrollHeight,
+      ...boxes.map(box => box.clientWidth / box.scrollWidth));
     // Sizes scale together and smaller text only wraps less, so this ratio
     // fits, less a little for rounding; the search looks for a larger one.
-    return { slide, flow, ratio, low: 0.985 * ratio, high: 1 };
+    return { slide, flow, boxes, ratio, low: 0.985 * ratio, high: 1 };
   }).filter(t => t.ratio < 1);
   for (let round = 0; round < 6; round++) {
     for (const t of tall) {
       t.size = (t.low + t.high) / 2;
       t.slide.style.setProperty('--fit', t.size);
     }
-    const fits = tall.map(({ flow }) =>
-      flow.scrollHeight <= flow.clientHeight && flow.scrollWidth <= flow.clientWidth);
+    const fits = tall.map(({ flow, boxes }) => flow.scrollHeight <= flow.clientHeight
+      && boxes.every(box => box.scrollWidth <= box.clientWidth));
     tall = tall.map((t, i) => (fits[i] ? { ...t, low: t.size } : { ...t, high: t.size }));
   }
   tall.forEach(t => t.slide.style.setProperty('--fit', t.low));
