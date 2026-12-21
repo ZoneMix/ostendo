@@ -402,8 +402,24 @@ fn validate(
         .map(|w| (w.line, w.message.clone()))
         .collect();
     let theme = cli_theme.or(meta.theme.as_deref()).unwrap_or(DEFAULT_THEME);
-    if registry.get(theme).is_none() {
-        issues.push((1, unknown_theme(registry, theme)));
+    match registry.get(theme) {
+        None => issues.push((1, unknown_theme(registry, theme))),
+        Some(theme) => {
+            let accent = theme::colors::hex_to_color(&meta.accent);
+            let bg = theme::colors::hex_to_color(&theme.colors.background);
+            if accent
+                .zip(bg)
+                .is_some_and(|(accent, bg)| !theme::colors::accent_is_readable(accent, bg))
+            {
+                issues.push((
+                    1,
+                    format!(
+                        "accent {} is unreadable on this theme's background and will be ignored",
+                        meta.accent
+                    ),
+                ));
+            }
+        }
     }
     for slide in slides {
         let n = slide.number;
@@ -419,6 +435,8 @@ fn validate(
         for path in images {
             if !path.exists() {
                 issue(format!("image not found: {}", path.display()));
+            } else if let Err(e) = image_util::load_image(&path) {
+                issue(format!("cannot show image {}: {e}", path.display()));
             }
         }
         if let Some(slug) = &slide.theme_override {
@@ -427,25 +445,45 @@ fn validate(
             }
         }
         let columns = slide.columns.iter().flat_map(|c| &c.contents);
-        for cb in slide
-            .code_blocks
-            .iter()
-            .chain(columns.flat_map(|c| &c.code_blocks))
-        {
+        let column_code: Vec<_> = columns.flat_map(|c| &c.code_blocks).collect();
+        for cb in slide.code_blocks.iter().chain(column_code.iter().copied()) {
             if cb.exec_mode.is_some() && !code::executor::is_supported(&cb.language) {
                 issue(format!("cannot run '{}' code", cb.language));
+            }
+            let lines = cb.code.lines().count();
+            let past_end = cb.highlights.iter().flatten().find(|&&(_, b)| b > lines);
+            if let Some((_, line)) = past_end {
+                issue(format!(
+                    "highlighted line {line} is past the end of a {lines}-line code block"
+                ));
+            }
+        }
+        if column_code.iter().any(|cb| cb.highlights.len() > 1) {
+            issue("code in a column shows only its first highlight group".to_string());
+        }
+        for language in slide.code_preambles.keys() {
+            let runs =
+                |cb: &presentation::CodeBlock| cb.exec_mode.is_some() && cb.language == *language;
+            if !slide.code_blocks.iter().any(runs) && !column_code.iter().any(|cb| runs(cb)) {
+                issue(format!("no runnable '{language}' block uses the preamble"));
             }
         }
         if slide.title.is_empty() && slide.subtitle.is_empty() && slide.blocks.is_empty() {
             issue("empty".to_string());
         }
         for data in &slide.qr_codes {
-            if qrcode::QrCode::new(data.as_bytes()).is_err() {
+            if data.is_empty() {
+                issue("QR code without text".to_string());
+            } else if qrcode::QrCode::new(data.as_bytes()).is_err() {
                 issue("too much text for a QR code".to_string());
             }
         }
         if slide.charts.iter().any(|c| c.bars.is_empty()) {
             issue("chart without `label: value` lines".to_string());
+        }
+        let no_rows = |source: &str| diagram::parser::parse(source).rows.is_empty();
+        if slide.diagram_blocks.iter().any(|d| no_rows(&d.source)) {
+            issue("diagram without nodes".to_string());
         }
         if slide.polls.iter().any(|p| p.options.len() < 2) {
             issue("poll with fewer than two options".to_string());

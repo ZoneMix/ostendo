@@ -103,7 +103,7 @@ its children when you leave the slide. Pressing Ctrl+E again after a run moves
 to the next executable block on the slide. `--no-exec` disables execution.
 
 Shared setup that should not appear on the slide goes in a preamble, prepended
-to every block of that language on the slide:
+to every block on the slide whose language is written the same way:
 
 ```markdown
 <!-- preamble_start: python -->
@@ -140,7 +140,8 @@ every slide fully built.
 
 Inside columns, a pause hides what follows it in that column, the columns
 after it, and everything after the layout, so a two-column slide can reveal
-its right side on the next press.
+its right side on the next press. A code block in a column shows only its first
+highlight group.
 
 ## Diagrams
 
