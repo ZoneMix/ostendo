@@ -141,9 +141,7 @@ impl Deck<'_> {
             let section = escape(&slide.section.to_uppercase());
             let _ = writeln!(out, "<p class=\"section\">{section}</p>");
         }
-        // Beside columns, a FIGlet title belongs to the first one.
-        let title_in_columns = slide.ascii_title && slide.columns.is_some();
-        if !title_in_columns {
+        if !(slide.ascii_title && slide.columns.is_some()) {
             out.push_str(&self.title(slide, theme, FIGLET_COLS));
         }
         if !slide.subtitle.is_empty() {
@@ -183,22 +181,25 @@ impl Deck<'_> {
                     }
                     _ => String::new(),
                 },
-                Block::Columns => match &slide.columns {
-                    Some(layout) => {
-                        let title = if title_in_columns {
-                            let total: usize = layout.ratios.iter().map(|&r| usize::from(r)).sum();
-                            let first = layout.ratios.first().map_or(1, |&r| usize::from(r));
-                            self.title(slide, theme, FIGLET_COLS * first / total.max(1))
-                        } else {
-                            String::new()
-                        };
-                        blocks::columns(ctx, layout, &title)
-                    }
-                    None => String::new(),
-                },
+                Block::Columns => self.columns(slide, theme, ctx),
             });
         }
         out
+    }
+
+    fn columns(&self, slide: &Slide, theme: &Theme, ctx: &Ctx) -> String {
+        let Some(layout) = &slide.columns else {
+            return String::new();
+        };
+        // Beside columns, a FIGlet title belongs to the first one.
+        let title = if slide.ascii_title {
+            let total: usize = layout.ratios.iter().map(|&r| usize::from(r)).sum();
+            let first = layout.ratios.first().map_or(1, |&r| usize::from(r));
+            self.title(slide, theme, FIGLET_COLS * first / total.max(1))
+        } else {
+            String::new()
+        };
+        blocks::columns(ctx, layout, &title)
     }
 
     /// The title as FIGlet letters of at most `cols` columns if the slide asks
