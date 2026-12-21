@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crossterm::style::Color;
 use image::RgbaImage;
@@ -89,6 +89,8 @@ pub(crate) struct ImageStore {
     /// Sizes read from file headers, so an image still decoding keeps its cells.
     dims: HashMap<PathBuf, (u32, u32)>,
     decoding: HashSet<PathBuf>,
+    /// When each file was last changed as of its latest decode.
+    modified: HashMap<PathBuf, Option<SystemTime>>,
     gifs: HashMap<PathBuf, Arc<Vec<GifFrame>>>,
     gif_frame: usize,
     gif_advanced: Instant,
@@ -119,7 +121,7 @@ impl ImageStore {
             std::thread::spawn(move || {
                 for job in jobs {
                     let current = job.epoch == epoch.load(Ordering::Relaxed);
-                    let image = current.then(|| {
+                    let encode = || {
                         let (text, bg) = job.colors;
                         let (k, w) = (&job.key, &job.window);
                         render_slide_image(
@@ -132,6 +134,12 @@ impl ImageStore {
                             bg,
                             w,
                         )
+                    };
+                    // The Sixel encoder panics on some images (one column
+                    // wide, say); the others still need this thread.
+                    let image = current.then(|| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(encode))
+                            .unwrap_or(RenderedImage::Lines(Vec::new()))
                     });
                     let done = Done::Encoded {
                         key: job.key,
@@ -149,6 +157,7 @@ impl ImageStore {
             loaded: HashMap::new(),
             dims: HashMap::new(),
             decoding: HashSet::new(),
+            modified: HashMap::new(),
             gifs: HashMap::new(),
             gif_frame: 0,
             gif_advanced: Instant::now(),
@@ -172,8 +181,13 @@ impl ImageStore {
         self.protocol
     }
 
-    /// Decodes every image the deck references, in the background.
+    /// Decodes every image and renders every diagram the deck references, in
+    /// the background. Images decoded before are skipped unless their file
+    /// has changed.
     pub fn preload(&mut self, slides: &[Slide]) {
+        for block in slides.iter().flat_map(|s| &s.mermaid_blocks) {
+            self.request_mermaid(&block.source);
+        }
         let column_images = slides
             .iter()
             .flat_map(|s| s.columns.iter().flat_map(|c| &c.contents))
@@ -185,9 +199,13 @@ impl ImageStore {
             .collect();
         let mut todo = Vec::new();
         for path in paths {
-            if self.loaded.contains_key(&path) || !self.decoding.insert(path.clone()) {
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let current =
+                self.loaded.contains_key(&path) && self.modified.get(&path) == Some(&modified);
+            if current || !self.decoding.insert(path.clone()) {
                 continue;
             }
+            self.modified.insert(path.clone(), modified);
             if let Ok(dims) = image::image_dimensions(&path) {
                 self.dims.insert(path.clone(), dims);
             }
@@ -254,11 +272,14 @@ impl ImageStore {
                 frames,
             } => {
                 self.decoding.remove(&path);
-                if let Some(frames) = frames.filter(|f| f.len() > 1) {
-                    self.gifs.insert(path.clone(), Arc::new(frames));
-                }
-                if let Some(still) = still {
-                    self.loaded.insert(path, Arc::new(still));
+                // A file that no longer decodes keeps its last good picture.
+                let Some(still) = still else { return true };
+                match frames.filter(|f| f.len() > 1) {
+                    Some(frames) => self.gifs.insert(path.clone(), Arc::new(frames)),
+                    None => self.gifs.remove(&path),
+                };
+                if self.loaded.insert(path, Arc::new(still)).is_some() {
+                    self.clear();
                 }
             }
             Done::Encoded { key, epoch, image } => {
@@ -400,17 +421,13 @@ impl ImageStore {
         colors: (Color, Color),
         window: &WindowSize,
     ) -> Result<Rendered, String> {
-        let hash = {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            source.hash(&mut h);
-            h.finish()
-        };
+        let hash = self.request_mermaid(source);
         let path = match self.diagrams.get(&hash) {
             Some(Ok(path)) => path.clone(),
             Some(Err(reason)) => return Err(reason.clone()),
             None => {
-                if self.diagrams_rendering.insert(hash) {
-                    self.start_mermaid(source, hash);
+                if let Some(renderer) = &self.mermaid {
+                    renderer.prioritize(hash);
                 }
                 return Err("rendering…".to_string());
             }
@@ -429,26 +446,33 @@ impl ImageStore {
         Ok(self.render(&pixels, &img, 0, cols, rows, self.protocol, colors, window))
     }
 
-    fn start_mermaid(&mut self, source: &str, hash: u64) {
+    /// Starts rendering a diagram not seen before; returns its key in `diagrams`.
+    fn request_mermaid(&mut self, source: &str) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut hasher);
+        let hash = hasher.finish();
+        if self.diagrams.contains_key(&hash) || self.diagrams_rendering.contains(&hash) {
+            return hash;
+        }
         let renderer = match &self.mermaid {
             Some(renderer) => renderer,
             None => match MermaidRenderer::new() {
                 Ok(renderer) => self.mermaid.insert(renderer),
                 Err(e) => {
-                    self.diagrams_rendering.remove(&hash);
                     self.diagrams.insert(hash, Err(format!("{e:#}")));
-                    return;
+                    return hash;
                 }
             },
         };
-        let job = renderer.job(source, hash);
+        self.diagrams_rendering.insert(hash);
         let done = self.done_tx.clone();
-        std::thread::spawn(move || {
-            let result = job()
+        renderer.submit(source, hash, move |rendered| {
+            let result = rendered
                 .and_then(|path| Ok((path.clone(), crate::image_util::load_image(&path)?)))
                 .map_err(|e| format!("{e:#}"));
             let _ = done.send(Done::Mermaid { hash, result });
         });
+        hash
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -511,7 +535,10 @@ impl ImageStore {
                 cols,
                 rows,
             } => Rendered::Cells {
-                kind: ImageKind::Inline(Rc::from(escape_data)),
+                kind: ImageKind::Inline {
+                    data: Rc::from(escape_data),
+                    cols: cols as u16,
+                },
                 cols,
                 rows,
             },
@@ -563,7 +590,7 @@ impl ImageStore {
         }
     }
 
-    /// Drops every rendered image (colors or cell size changed).
+    /// Drops every rendered image (a file or the cell size changed).
     pub fn clear(&mut self) {
         for id in self.kitty_ids.drain() {
             self.outbox
@@ -584,7 +611,10 @@ impl ImageStore {
 fn blank(dims: (u32, u32), cols: usize, rows: usize, window: &WindowSize) -> Rendered {
     let (_, _, cols, rows) = crate::image_util::fit_cells(dims, window, cols, rows);
     Rendered::Cells {
-        kind: ImageKind::Inline(Rc::from("")),
+        kind: ImageKind::Inline {
+            data: Rc::from(""),
+            cols: cols as u16,
+        },
         cols,
         rows,
     }

@@ -9,12 +9,13 @@
 
 use crate::presentation::ExecMode;
 use anyhow::{bail, Result};
-use regex::Regex;
+use regex::{Captures, Regex};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,32 +24,83 @@ const MAX_CODE_LENGTH: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// Lines waiting for the presenter, which drains them once per frame. Short
-/// lines from a chatty program would otherwise be throttled to this many per
-/// frame; memory stays bounded by `MAX_OUTPUT_BYTES`, charged before queuing.
-const OUTPUT_LINES_QUEUED: usize = 8192;
 /// How long to keep draining pipes after the process group is gone.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
 const STDERR_START: &str = "\x1b[31m";
 const STDERR_END: &str = "\x1b[39m";
 
-static C_FN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(static\s+)?(int|void|char|float|double|long|unsigned|size_t|bool)\s+\**\w+\s*\(")
+const C_MAIN: &str = r"\b(?:int|void|auto)\s+main\s*\(";
+
+/// A `#` line that only declares something; any other may govern statements.
+static C_DECLARING_DIRECTIVE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^#\s*(include|define)\b").unwrap());
+
+/// Everything before a function's `(`: a type and a name, or `Class::Class`.
+static C_FN_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:(?:[\w:]+(?:<[^()]*>)?[\s*&]+)+(?:[\w:]+|operator[^\w\s]+)|\w+::~?\w+)\s*$")
         .unwrap()
 });
 
-static CPP_FN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^(static\s+)?(int|void|char|float|double|long|unsigned|size_t|bool|auto|string|vector<.*>|std::\w+)\s+\**\w+\s*\(",
-    )
+/// What tells the prototype `int f(int n);` from the variable `string s(n);`.
+static C_PARAMETERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:\)|(?:void|const|unsigned|signed|struct|int|char|float|double|long|short|bool|",
+        r"size_t|auto|string|vector|std::\w+)\b\s*[\w*&,)<]|",
+        r"[A-Za-z_][\w:]*(?:<[^()]*>)?\s+[*&]*[A-Za-z_]\w*\s*[,)=])",
+    ))
     .unwrap()
 });
+
+static C_TYPE_DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(struct|union|enum|class)\b[^=(;]*\{|^(struct|class)\s+\w+\s*;").unwrap()
+});
+
+/// A capitalized constant whose value needs nothing from `main`. Others stay:
+/// a global `size` would clash with `std::size`.
+static C_CONSTANT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:static\s+)?(?:const|constexpr)\s[^=(;]*\b[A-Z]\w*\s*(?:\[[^\]]*\]\s*)*",
+        r"=(?:[^\w(;]|\b\d[\w.]*)*;",
+    ))
+    .unwrap()
+});
+
+/// Comments, strings, and character literals in Rust, C, C++, and Go.
+static LITERALS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?s)//[^\n]*|/\*.*?\*/|R"\(.*?\)"|r"[^"]*"|`[^`]*`|"#,
+        r##"r#".*?"#|"(?:\\.|[^"\\])*"|'(?:\\.[^'\n]*|[^'\\])'"##,
+    ))
+    .unwrap()
+});
+
+/// Go declarations that a function or method may depend on, so they cannot
+/// stay behind in `main`. A `var` with a value can use one of its locals.
+static GO_ITEM_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(func|type|const)\s|^var\s+\w[^=;\n]*(\n|$)").unwrap());
+
+/// The process group of the running program; 0 for none. The presenter runs one
+/// at a time.
+#[cfg(unix)]
+static RUNNING_GROUP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Kills the running program from a signal handler that is about to end the
+/// process: only async-signal-safe calls.
+#[cfg(unix)]
+pub(crate) fn kill_running() {
+    let group = RUNNING_GROUP.load(Ordering::Relaxed);
+    if group > 0 {
+        // SAFETY: plain syscall; a stale group id only yields ESRCH.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+}
 
 /// A running (or finished) code execution.
 pub struct Execution {
     rx: Receiver<Option<String>>,
     cancel: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Execution {
@@ -65,6 +117,11 @@ impl Execution {
 impl Drop for Execution {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+        // On quit the process exits right after this, taking the worker with
+        // it, so wait until the worker has killed the program.
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -90,7 +147,9 @@ pub fn spawn(
     }
     let lang = normalize_language(language);
 
-    let (tx, rx) = mpsc::sync_channel(OUTPUT_LINES_QUEUED);
+    // Unbounded, so a presenter busy elsewhere never blocks the readers past
+    // `DRAIN_GRACE`; `MAX_OUTPUT_BYTES` still bounds what can queue up.
+    let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let job = Job {
         lang,
@@ -108,14 +167,18 @@ pub fn spawn(
         cancel: Arc::clone(&cancel),
         deadline: Instant::now() + TIMEOUT,
     };
-    thread::spawn(move || {
+    let worker = thread::spawn(move || {
         if let Err(e) = job.run() {
             job.sink
                 .send(format!("{STDERR_START}[error] {e}{STDERR_END}"));
         }
         let _ = job.sink.tx.send(None);
     });
-    Ok(Execution { rx, cancel })
+    Ok(Execution {
+        rx,
+        cancel,
+        worker: Some(worker),
+    })
 }
 
 /// Whether `language` (or an alias like `py`, `js`, `c++`) can be run.
@@ -153,7 +216,7 @@ fn normalize_language(lang: &str) -> &'static str {
 
 /// Shared output channel with a byte budget across stdout and stderr.
 struct Sink {
-    tx: SyncSender<Option<String>>,
+    tx: Sender<Option<String>>,
     bytes: AtomicUsize,
     overflowed: AtomicBool,
 }
@@ -167,13 +230,14 @@ impl Sink {
         MAX_OUTPUT_BYTES.saturating_sub(self.bytes.load(Ordering::Relaxed))
     }
 
-    /// Records `n` bytes; returns false (once, with a notice) when over budget.
-    fn charge(&self, n: usize) -> bool {
-        let total = self.bytes.fetch_add(n, Ordering::Relaxed) + n;
-        if total <= MAX_OUTPUT_BYTES {
-            return true;
+    /// Sends a line that took `n` bytes; returns false once the budget is
+    /// spent. The line that spends it is still sent, followed by a notice.
+    fn charge(&self, line: String, n: usize) -> bool {
+        if self.bytes.fetch_add(n, Ordering::Relaxed) + n <= MAX_OUTPUT_BYTES {
+            return self.send(line);
         }
         if !self.overflowed.swap(true, Ordering::Relaxed) {
+            self.send(line);
             self.send(format!(
                 "{STDERR_START}[output truncated at {} MB]{STDERR_END}",
                 MAX_OUTPUT_BYTES / (1024 * 1024)
@@ -197,12 +261,14 @@ struct Job {
 struct Step {
     program: String,
     args: Vec<String>,
+    env: Option<(&'static str, OsString)>,
 }
 
 fn step(program: impl Into<String>, args: &[&str]) -> Step {
     Step {
         program: program.into(),
         args: args.iter().map(|a| a.to_string()).collect(),
+        env: None,
     }
 }
 
@@ -230,7 +296,15 @@ impl Job {
             Ok(p)
         };
         Ok(match self.lang {
-            "python" => (None, step("python3", &["-u", "-c", code])),
+            "python" => {
+                // A file, not `-c`: multiprocessing workers import the script
+                // again and hang when there is nothing to import. Imports still
+                // resolve from the deck's directory, as they do with `-c`.
+                let src = write("main.py", code.to_string())?;
+                let mut run = step("python3", &["-u", &src]);
+                run.env = self.python_path().map(|path| ("PYTHONPATH", path));
+                (None, run)
+            }
             "bash" => (None, step("bash", &["-c", code])),
             "sh" => (None, step("sh", &["-c", code])),
             "javascript" => (None, step("node", &["-e", code])),
@@ -261,6 +335,14 @@ impl Job {
         })
     }
 
+    /// `None` when the deck's directory has a `:` in its name, which no search
+    /// path can hold; the script then runs without the modules beside it.
+    fn python_path(&self) -> Option<OsString> {
+        let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
+        let dirs = std::env::split_paths(&inherited).filter(|p| !p.as_os_str().is_empty());
+        std::env::join_paths([self.cwd()].into_iter().chain(dirs)).ok()
+    }
+
     fn cwd(&self) -> PathBuf {
         self.working_dir
             .clone()
@@ -275,6 +357,11 @@ impl Job {
         } else {
             self.spawn_piped(step)?
         };
+        #[cfg(unix)]
+        if let Some(pid) = proc.pid().and_then(|p| i32::try_from(p).ok()) {
+            RUNNING_GROUP.store(pid, Ordering::Relaxed);
+        }
+        let mut timed_out = false;
         let result = loop {
             if let Some(success) = proc.try_wait()? {
                 break success;
@@ -284,18 +371,24 @@ impl Job {
                 break false;
             }
             if Instant::now() >= self.deadline {
-                proc.kill();
-                self.sink.send(format!(
-                    "{STDERR_START}[timed out after {}s]{STDERR_END}",
-                    TIMEOUT.as_secs()
-                ));
+                timed_out = true;
                 break false;
             }
             thread::sleep(POLL_INTERVAL);
         };
         // Background children may still hold the pipes open.
         proc.kill();
-        proc.join_readers();
+        #[cfg(unix)]
+        RUNNING_GROUP.store(0, Ordering::Relaxed);
+        if !self.cancel.load(Ordering::Relaxed) {
+            proc.join_readers();
+        }
+        if timed_out {
+            self.sink.send(format!(
+                "{STDERR_START}[timed out after {}s]{STDERR_END}",
+                TIMEOUT.as_secs()
+            ));
+        }
         Ok(result)
     }
 
@@ -304,6 +397,7 @@ impl Job {
         cmd.args(&step.args)
             .current_dir(self.cwd())
             .env("PYTHONUNBUFFERED", "1")
+            .envs(step.env.clone())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -344,11 +438,16 @@ impl Job {
             pixel_width: 0,
             pixel_height: 0,
         })?;
+        #[cfg(unix)]
+        close_terminal_input(pair.master.as_ref())?;
         let mut cmd = CommandBuilder::new(&step.program);
         cmd.args(&step.args);
         cmd.cwd(self.cwd());
         cmd.env("TERM", "xterm-256color");
         cmd.env("PYTHONUNBUFFERED", "1");
+        if let Some((key, value)) = &step.env {
+            cmd.env(key, value);
+        }
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -364,6 +463,33 @@ impl Job {
             readers: vec![spawn_reader(reader, false, Arc::clone(&self.sink))],
         })
     }
+}
+
+/// Makes reads from the terminal hit end of file, as they do from the closed
+/// stdin of `+exec`: nobody can type an answer, so a prompt would only hang.
+#[cfg(unix)]
+fn close_terminal_input(master: &dyn portable_pty::MasterPty) -> Result<()> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| anyhow::anyhow!("the pseudo-terminal is closed"))?;
+    // SAFETY: `fd` stays open while `master` is borrowed, `termios` is plain
+    // data that tcgetattr fills in, and `eof` outlives the write.
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut termios) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // Without this the output starts with an echoed `^D`.
+        termios.c_lflag &= !libc::ECHO;
+        // Each one ends a single read, and a program may read more than once.
+        let eof = [termios.c_cc[libc::VEOF]; 64];
+        if libc::tcsetattr(fd, libc::TCSANOW, &termios) != 0
+            || libc::write(fd, eof.as_ptr().cast(), eof.len()) < 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
 }
 
 enum ProcKind {
@@ -444,9 +570,6 @@ fn spawn_reader(
             match (&mut reader).take(limit).read_until(b'\n', &mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if !sink.charge(n) {
-                        break;
-                    }
                     let text = String::from_utf8_lossy(&buf);
                     let line = text.trim_end_matches(['\n', '\r']);
                     let line = if stderr {
@@ -454,7 +577,7 @@ fn spawn_reader(
                     } else {
                         line.to_string()
                     };
-                    if !sink.send(line) {
+                    if !sink.charge(line, n) {
                         break;
                     }
                 }
@@ -463,134 +586,203 @@ fn spawn_reader(
     })
 }
 
-/// Splits a snippet into top-level imports, helper items, and body lines.
-fn split_snippet(
-    code: &str,
-    is_import: impl Fn(&str) -> bool,
-    is_item_start: impl Fn(&str) -> bool,
-) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
-    let (mut imports, mut items, mut body) = (Vec::new(), Vec::new(), Vec::new());
-    let mut depth: i64 = 0;
-    let mut in_item = false;
-    for line in code.lines() {
-        let trimmed = line.trim();
-        let delta = trimmed.matches('{').count() as i64 - trimmed.matches('}').count() as i64;
-        if in_item {
-            items.push(line);
-            depth = (depth + delta).max(0);
-            in_item = depth > 0;
-        } else if is_import(trimmed) {
-            imports.push(line);
-        } else if is_item_start(trimmed) {
-            items.push(line);
-            depth = delta.max(0);
-            // A signature whose `{` is on the next line keeps the item open;
-            // a one-line body or a `;` prototype closes it.
-            in_item = depth > 0 || !(trimmed.contains('}') || trimmed.ends_with(';'));
-        } else {
-            body.push(line);
-        }
-    }
-    (imports, items, body)
+/// `code` with comments blanked and literals zeroed, byte for byte, so that
+/// braces and names inside them are not taken for code.
+fn mask_literals(code: &str) -> String {
+    LITERALS
+        .replace_all(code, |found: &Captures| {
+            let fill = if found[0].starts_with('/') { ' ' } else { '0' };
+            found[0]
+                .bytes()
+                .map(|b| if b == b'\n' { '\n' } else { fill })
+                .collect::<String>()
+        })
+        .into_owned()
 }
 
-fn assemble(
-    prelude: &str,
-    imports: &[&str],
-    items: &[&str],
-    main_open: &str,
-    body: &[&str],
-    main_close: &str,
-) -> String {
-    let mut out = String::from(prelude);
-    for line in imports.iter().chain([&""]).chain(items) {
-        out.push_str(line);
-        out.push('\n');
+fn has_main(code: &str, pattern: &str) -> bool {
+    Regex::new(pattern).is_ok_and(|main| main.is_match(&mask_literals(code)))
+}
+
+/// Splits a snippet into the parts that must sit outside `main` and the rest,
+/// each in source order. `part` gets the masked code from the start of a
+/// statement and says how many lines it spans and whether to hoist it.
+fn hoist(code: &str, part: impl Fn(&str) -> (usize, bool)) -> (String, String) {
+    let masked = mask_literals(code);
+    let mut masked = masked.as_str();
+    let (mut hoisted, mut body) = (String::new(), String::new());
+    let mut lines = code.lines();
+    while !masked.is_empty() {
+        let (count, outside) = part(masked.trim_start_matches([' ', '\t']));
+        // A last line that is only a comment is masked to nothing.
+        let count = count.max(1);
+        for line in lines.by_ref().take(count) {
+            let out = if outside { &mut hoisted } else { &mut body };
+            out.push_str(line);
+            out.push('\n');
+        }
+        masked = masked
+            .split_inclusive('\n')
+            .take(count)
+            .fold(masked, |rest, line| &rest[line.len()..]);
     }
-    out.push_str(main_open);
-    for line in body {
-        out.push_str("    ");
-        out.push_str(line);
-        out.push('\n');
+    (hoisted, body)
+}
+
+/// Lines until every bracket is closed and the last line ends in one of
+/// `ends` (or anything, if that is empty).
+fn statement_lines(masked: &str, ends: &[char]) -> usize {
+    let mut depth = 0i64;
+    for (i, line) in masked.lines().enumerate() {
+        for c in line.chars() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth <= 0 && (ends.is_empty() || line.trim_end().ends_with(ends)) {
+            return i + 1;
+        }
     }
-    out.push_str(main_close);
-    out
+    masked.lines().count()
 }
 
 fn wrap_rust(code: &str) -> String {
-    if code.contains("fn main") {
+    if has_main(code, r"\bfn\s+main\s*\(") {
         return code.to_string();
     }
-    let (imports, items, body) = split_snippet(
-        code,
-        |l| l.starts_with("use "),
-        |l| l.starts_with("fn ") || l.starts_with("struct ") || l.starts_with("impl "),
-    );
-    assemble("", &imports, &items, "fn main() {\n", &body, "}\n")
+    // Rust allows every item inside a function, in any order.
+    format!("fn main() {{\n{code}\n}}\n")
 }
 
 fn wrap_c(code: &str) -> String {
-    if code.contains("int main") || code.contains("void main") {
-        return code.to_string();
-    }
-    let (imports, items, body) = split_snippet(
-        code,
-        |l| l.starts_with("#include"),
-        |l| C_FN_PATTERN.is_match(l),
-    );
-    assemble(
-        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n",
-        &imports,
-        &items,
-        "int main(void) {\n",
-        &body,
-        "    return 0;\n}\n",
-    )
+    let prelude =
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n";
+    wrap_c_family(code, prelude, "int main(void)")
 }
 
 fn wrap_cpp(code: &str) -> String {
-    if code.contains("int main") || code.contains("void main") {
+    let prelude = "#include <iostream>\n#include <vector>\n#include <string>\n#include <algorithm>\n#include <cmath>\nusing namespace std;\n";
+    wrap_c_family(code, prelude, "int main()")
+}
+
+fn wrap_c_family(code: &str, prelude: &str, main: &str) -> String {
+    if has_main(code, C_MAIN) {
         return code.to_string();
     }
-    let (imports, items, body) = split_snippet(
-        code,
-        |l| l.starts_with("#include") || l.starts_with("using "),
-        |l| CPP_FN_PATTERN.is_match(l),
-    );
-    assemble(
-        "#include <iostream>\n#include <vector>\n#include <string>\n#include <algorithm>\n#include <cmath>\nusing namespace std;\n",
-        &imports,
-        &items,
-        "int main() {\n",
-        &body,
-        "    return 0;\n}\n",
-    )
+    // A macro that changes value has to change between the statements using it.
+    let redefines = code.contains("#undef");
+    let (items, body) = hoist(code, |rest| {
+        let (lines, outside) = c_part(rest);
+        (
+            lines,
+            outside && !(redefines && rest.starts_with("#define")),
+        )
+    });
+    format!("{prelude}{items}{main} {{\n{body}    return 0;\n}}\n")
+}
+
+/// The [`hoist`] rule for C and C++.
+fn c_part(rest: &str) -> (usize, bool) {
+    let word = rest
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default();
+    if rest.starts_with(['\r', '\n']) {
+        return (1, false);
+    }
+    if rest.starts_with('#') {
+        return directive_part(rest);
+    }
+    match word {
+        "using" | "typedef" => return (statement_lines(rest, &[';']), true),
+        "namespace" => return (statement_lines(rest, &['}']), true),
+        "template" => {
+            let of_type = Regex::new(r"^template\s*<[^{;]*>\s*(struct|class|union|using)\b")
+                .is_ok_and(|re| re.is_match(rest));
+            let ends: &[char] = if of_type { &[';'] } else { &[';', '}'] };
+            return (statement_lines(rest, ends), true);
+        }
+        "if" | "for" | "while" | "switch" | "do" | "else" | "return" | "case" | "default"
+        | "try" | "catch" | "goto" | "delete" | "new" | "throw" => {
+            return (statement_lines(rest, &[]), false)
+        }
+        _ => {}
+    }
+    if C_TYPE_DEFINITION.is_match(rest) || C_CONSTANT.is_match(rest) {
+        return (statement_lines(rest, &[';']), true);
+    }
+    match c_function(rest) {
+        Some(end) => (statement_lines(rest, &[end]), true),
+        None => (statement_lines(rest, &[]), false),
+    }
+}
+
+/// The character that ends the function definition or prototype `rest`
+/// starts with, if it does.
+fn c_function(rest: &str) -> Option<char> {
+    let (head, after) = rest.split_once('(')?;
+    if !C_FN_HEAD.is_match(head) {
+        return None;
+    }
+    let mut depth = 1;
+    for c in after.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '{' if depth == 0 => return Some('}'),
+            ';' if depth == 0 => return C_PARAMETERS.is_match(after).then_some(';'),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `#include` and `#define` belong outside `main`, as does an `#if` block of
+/// nothing else. A block around statements stays with them.
+fn directive_part(rest: &str) -> (usize, bool) {
+    if !rest.starts_with("#if") {
+        let continued = rest.lines().take_while(|l| l.ends_with('\\')).count();
+        return (continued + 1, C_DECLARING_DIRECTIVE.is_match(rest));
+    }
+    let mut depth = 0;
+    let mut declares = true;
+    for (i, line) in rest.lines().enumerate() {
+        if line.starts_with("#if") {
+            depth += 1;
+        } else if line.starts_with("#endif") {
+            depth -= 1;
+        }
+        declares &= line.is_empty() || line.starts_with('#');
+        if depth == 0 {
+            return (i + 1, declares);
+        }
+    }
+    (rest.lines().count(), false)
 }
 
 fn wrap_go(code: &str) -> String {
-    if code.contains("func main()") {
+    if has_main(code, r"\bfunc\s+main\s*\(") {
         return code.to_string();
     }
-    let packages = ["fmt", "os", "strings", "strconv", "math", "time", "sort"];
-    let used: Vec<String> = packages
+    let (imports, code) = hoist(code, |rest| {
+        let is_import = rest.starts_with("import ") || rest.starts_with("import(");
+        (statement_lines(rest, &[]), is_import)
+    });
+    let (items, body) = hoist(&code, |rest| {
+        (statement_lines(rest, &[]), GO_ITEM_PATTERN.is_match(rest))
+    });
+    let masked = mask_literals(&code);
+    let used: String = ["fmt", "os", "strings", "strconv", "math", "time", "sort"]
         .iter()
+        .filter(|p| !imports.contains(&format!("\"{p}\"")))
         .filter(|p| {
-            Regex::new(&format!(r"\b{p}\."))
-                .map(|re| re.is_match(code))
-                .unwrap_or(false)
+            Regex::new(&format!(r"(^|[^\w.]){p}\.")).is_ok_and(|used| used.is_match(&masked))
         })
-        .map(|p| format!("import \"{p}\""))
+        .map(|p| format!("import \"{p}\"\n"))
         .collect();
-    let (_, items, body) = split_snippet(code, |_| false, |l| l.starts_with("func "));
-    let imports: Vec<&str> = used.iter().map(String::as_str).collect();
-    assemble(
-        "package main\n\n",
-        &imports,
-        &items,
-        "func main() {\n",
-        &body,
-        "}\n",
-    )
+    format!("package main\n\n{imports}{used}\n{items}func main() {{\n{body}}}\n")
 }
 
 #[cfg(all(test, unix))]
@@ -638,9 +830,46 @@ mod tests {
     }
 
     #[test]
+    fn output_survives_a_presenter_that_reads_late() {
+        // Enough lines to fill a queue, few enough bytes that `seq` can exit.
+        let exec = spawn("sh", "seq 1 16000", ExecMode::Exec, None, 80).unwrap();
+        thread::sleep(3 * DRAIN_GRACE);
+        assert_eq!(collect(exec, Duration::from_secs(30)).len(), 16000);
+    }
+
+    #[test]
+    fn the_timeout_notice_follows_the_last_output() {
+        let (tx, rx) = mpsc::channel();
+        // A `Job` of its own, so the test need not wait out `TIMEOUT`.
+        let job = Job {
+            lang: "sh",
+            code: "head -c 900000 /dev/zero | tr '\\0' x; sleep 60".to_string(),
+            pty: false,
+            pty_cols: 80,
+            working_dir: None,
+            sink: Arc::new(Sink {
+                tx,
+                bytes: AtomicUsize::new(0),
+                overflowed: AtomicBool::new(false),
+            }),
+            cancel: Arc::default(),
+            deadline: Instant::now() + Duration::from_secs(3),
+        };
+        job.run().unwrap();
+        drop(job);
+        let lines: Vec<String> = rx.iter().flatten().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].contains("timed out"), "output came last");
+    }
+
+    #[test]
     fn output_cap_kills_endless_writer() {
-        let lines = run("sh", "yes", Duration::from_secs(10));
-        assert!(lines.iter().any(|l| l.contains("output truncated")));
+        for code in ["yes", "yes | tr -d '\\n'"] {
+            let lines = run("sh", code, Duration::from_secs(30));
+            let (notice, output) = lines.split_last().unwrap();
+            assert!(notice.contains("output truncated"), "{code}: {notice}");
+            assert!(output.concat().len() > MAX_OUTPUT_BYTES / 3, "{code}");
+        }
     }
 
     #[test]
@@ -667,18 +896,9 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         };
         drop(exec);
-        let alive = || {
-            Command::new("kill")
-                .args(["-0", &pid])
-                .status()
-                .unwrap()
-                .success()
-        };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while alive() {
-            assert!(Instant::now() < deadline, "process {pid} survived drop");
-            thread::sleep(Duration::from_millis(20));
-        }
+        // Checked at once: on quit nothing is left running to kill it later.
+        let kill = Command::new("kill").args(["-0", &pid]).output().unwrap();
+        assert!(!kill.status.success(), "process {pid} survived drop");
     }
 
     #[test]
@@ -703,6 +923,25 @@ mod tests {
     }
 
     #[test]
+    fn python_runs_worker_processes_and_imports_beside_the_deck() {
+        if !installed("python3") {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let deck = tempfile::tempdir().unwrap();
+        std::fs::write(deck.path().join("helper.py"), "BASE = 10\n").unwrap();
+        let code = concat!(
+            "from multiprocessing import get_context\n",
+            "from helper import BASE\n",
+            "def add(x): return BASE + x\n",
+            "if __name__ == '__main__':\n",
+            "    with get_context('spawn').Pool(1) as pool: print(pool.map(add, [1, 2]))",
+        );
+        let exec = spawn("python", code, ExecMode::Exec, Some(deck.path()), 80).unwrap();
+        assert_eq!(collect(exec, 2 * TIMEOUT), ["[11, 12]"]);
+    }
+
+    #[test]
     fn rejects_unsupported_language_and_oversized_code() {
         assert!(spawn("yaml", "a: 1", ExecMode::Exec, None, 80).is_err());
         assert!(is_supported("rust,ignore") && is_supported("C++"));
@@ -718,29 +957,134 @@ mod tests {
     }
 
     #[test]
+    fn pty_programs_that_read_input_get_end_of_file() {
+        let code = "read a || echo first; read b || echo second";
+        let exec = spawn("sh", code, ExecMode::Pty, None, 80).unwrap();
+        // Hanging until `TIMEOUT` would add its notice.
+        assert_eq!(collect(exec, 2 * TIMEOUT), ["first", "second"]);
+    }
+
+    const RUST_ITEMS: &str = r#"// no fn main() here
+use std::fmt::{
+    Debug,
+    Display,
+};
+#[derive(Debug)]
+struct P(i32);
+const N: i32 = 2;
+macro_rules! make {
+    () => { P(N) };
+}
+fn show<A, B>(
+    a: A,
+    b: B,
+)
+where
+    A: Debug,
+    B: Display,
+{
+    println!("{a:?}\n{b}");
+}
+show(make!(), "{");
+println!("fn main()
+two");"#;
+
+    const GO_ITEMS: &str = r#"// no func main() here
+import (
+    "errors"
+    "fmt"
+)
+type P struct {
+    x int
+}
+const N = 2
+func (p P) times(
+    n int,
+) int {
+    fmt.Println("{ os. func main()")
+    return p.x * n
+}
+var (
+    two = N
+)
+fmt.Println(P{N}.times(two))
+fmt.Println(errors.New(`tw` + `o`))
+// prints two"#;
+
+    const C_ITEMS: &str = r#"// no int main() here
+#define TWICE(n) \
+    ((n) * 2)
+typedef struct {
+    int x;
+} P;
+const int ONE = 1;
+P make(
+    int x,
+    int y
+) {
+    printf("{ int main(\n");
+    return (P){x + y + ONE};
+}
+P p = make(TWICE(2), 2);
+printf("%d\n", p.x);
+#ifdef TWICE
+puts("two");
+#endif"#;
+
+    const C_REDEFINITION: &str =
+        "#define N 1\nprintf(\"%d\", N);\n#undef N\n#define N 2\nprintf(\"%d\\n\", N);";
+
+    const CPP_ITEMS: &str = r#"struct Dog {
+    string name;
+};
+template <typename T>
+string braced(T value) {
+    return "{" + to_string(value) + "}";
+}
+ostream& operator<<(ostream& os, const Dog& d) {
+    return os << d.name;
+}
+int n = 3;
+vector<int> v(n, 7);
+cout << v.size() << endl;
+cout << Dog{"Rex"} << endl;
+cout << braced(n + 1) << endl;"#;
+
+    #[test]
     fn bare_snippets_compile_and_run() {
         let cases = [
             (
                 "rust",
                 "use std::collections::HashMap;\nfn sq(x: i32) -> i32 { x * x }\nlet m: HashMap<i32, i32> = (1..4).map(|i| (i, sq(i))).collect();\nprintln!(\"{}\", m[&3]);",
                 "rustc",
+                "9",
+            ),
+            (
+                "rust",
+                RUST_ITEMS,
+                "rustc",
+                "P(2)|{|fn main()|two",
             ),
             (
                 "c",
                 "int twice(int n) {\n    return n * 2;\n}\nprintf(\"%d\\n\", twice(21));",
                 "cc",
+                "42",
             ),
-            ("cpp", "cout << 6 * 7 << endl;", "c++"),
-            ("go", "fmt.Println(strings.Repeat(\"a\", 3))", "go"),
+            ("c", C_ITEMS, "cc", "{ int main(|7|two"),
+            ("c", C_REDEFINITION, "cc", "12"),
+            ("cpp", CPP_ITEMS, "c++", "3|Rex|{4}"),
+            ("cpp", "cout << 6 * 7 << endl;", "c++", "42"),
+            ("go", "fmt.Println(strings.Repeat(\"a\", 3))", "go", "aaa"),
+            ("go", GO_ITEMS, "go", "{ os. func main()|4|two"),
         ];
-        let expected = ["9", "42", "42", "aaa"];
-        for ((lang, code, tool), want) in cases.iter().zip(expected) {
+        for (lang, code, tool, want) in cases {
             if !installed(tool) {
                 eprintln!("skipping {lang}: {tool} not installed");
                 continue;
             }
             let lines = run(lang, code, Duration::from_secs(60));
-            assert_eq!(lines, [want], "{lang}");
+            assert_eq!(lines.join("|"), want, "{lang}: {code}");
         }
     }
 

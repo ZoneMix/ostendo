@@ -33,6 +33,9 @@ impl Presenter {
                     }
                 }
             }
+            if super::terminal::stop_requested() {
+                return Ok(());
+            }
             self.tick();
         }
     }
@@ -100,6 +103,9 @@ impl Presenter {
         let transmit = self.images.take_outbox();
         if !transmit.is_empty() {
             out.write_all(&transmit)?;
+            if let Some(recorder) = &mut self.recorder {
+                recorder.output(&transmit);
+            }
         }
         let mut frame = Vec::new();
         if self.terminal_bg != Some(self.palette.bg) {
@@ -137,9 +143,11 @@ impl Presenter {
     /// Opens the current slide in `$VISUAL` / `$EDITOR`, then reloads, which
     /// shows the slide that changed.
     fn edit_slide(&mut self) {
-        let editor = std::env::var("VISUAL")
-            .or_else(|_| std::env::var("EDITOR"))
-            .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_string());
+        let editor = ["VISUAL", "EDITOR"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| if cfg!(windows) { "notepad" } else { "vi" }.to_string());
         let line = self.slides[self.current].line;
         let Some((program, args)) = editor_command(&editor, &self.presentation_path, line) else {
             return;
@@ -147,14 +155,17 @@ impl Presenter {
         let status = super::terminal::hand_over(|| {
             std::process::Command::new(&program).args(&args).status()
         });
-        if let Err(e) = status {
-            self.notify(format!("cannot start {program}: {e}"));
-        }
         // The hand-over reset the font and freed Kitty's images.
+        self.font.terminal_reset();
         let (cols, rows) = crossterm::terminal::size().unwrap_or((self.width, self.height));
         self.resize(cols, rows);
-        self.font.request(Some(self.current));
+        self.request_font();
         self.reload();
+        match status {
+            Ok(status) if status.success() => {}
+            Ok(status) => self.notify(format!("{program} failed ({status})")),
+            Err(e) => self.notify(format!("cannot start {program}: {e}")),
+        }
     }
 
     fn resize(&mut self, width: u16, height: u16) {
@@ -165,6 +176,8 @@ impl Presenter {
             recorder.resize(self.width, self.height);
         }
         self.images.clear();
+        // The cached frame names images that were just freed.
+        self.invalidate();
         self.display.invalidate();
         self.terminal_bg = None;
     }
@@ -173,7 +186,7 @@ impl Presenter {
     fn handle_event(&mut self, event: Event) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => return self.handle_key(key),
-            Event::Mouse(m) if self.mode == Mode::Normal => match m.kind {
+            Event::Mouse(m) if self.mode == Mode::Normal && !self.blank => match m.kind {
                 MouseEventKind::ScrollDown => self.scroll_by(3),
                 MouseEventKind::ScrollUp => self.scroll_by(-3),
                 _ => {}
@@ -197,7 +210,7 @@ impl Presenter {
         match self.mode {
             Mode::Help => {
                 self.mode = Mode::Normal;
-                self.font.request(Some(self.current));
+                self.request_font();
             }
             Mode::Overview => self.overview_key(key),
             Mode::Command | Mode::Goto | Mode::Search => {
@@ -256,19 +269,21 @@ impl Presenter {
             KeyCode::Char('}') => self.resize_notes(5),
             KeyCode::Char('e') => self.edit_slide(),
             KeyCode::Char('/') => self.open_prompt(Mode::Search),
-            KeyCode::Char('?') => {
-                self.mode = Mode::Help;
-                self.font.request(None);
-            }
+            KeyCode::Char('?') => self.open_help(),
             _ => {}
         }
         false
     }
 
+    fn open_help(&mut self) {
+        self.mode = Mode::Help;
+        self.request_font();
+    }
+
     fn open_overview(&mut self) {
         self.overview_sel = self.current;
         self.mode = Mode::Overview;
-        self.font.request(None);
+        self.request_font();
     }
 
     fn open_prompt(&mut self, mode: Mode) {
@@ -319,18 +334,12 @@ impl Presenter {
         let (name, arg) = cmd.trim().split_once(' ').unwrap_or((cmd.trim(), ""));
         match name {
             "q" | "quit" => return true,
-            "theme" => match self.registry.get(arg.trim()) {
-                Some(theme) => {
+            "theme" => {
+                if let Some(theme) = self.find_theme(arg.trim()) {
                     self.set_base_theme(theme);
                     self.save_state();
                 }
-                None => {
-                    let slugs = self.registry.list();
-                    let slugs: Vec<&str> = slugs.iter().map(String::as_str).collect();
-                    let msg = crate::markdown::parser::unknown("theme", arg.trim(), &slugs);
-                    self.notify(msg);
-                }
-            },
+            }
             "goto" => self.goto_number(arg),
             n if n.parse::<usize>().is_ok() => self.goto_number(n),
             "notes" => self.toggle_notes(),
@@ -342,7 +351,7 @@ impl Presenter {
                 }
             }
             "overview" => self.open_overview(),
-            "help" => self.mode = Mode::Help,
+            "help" => self.open_help(),
             "reload" => self.reload(),
             _ => self.notify(format!("unknown command “{name}”")),
         }
@@ -378,13 +387,13 @@ impl Presenter {
             KeyCode::End => last,
             KeyCode::Enter => {
                 self.mode = Mode::Normal;
-                self.font.request(Some(self.current));
+                self.request_font();
                 self.goto_slide(sel);
                 return;
             }
             KeyCode::Esc | KeyCode::Char('o' | 'q') => {
                 self.mode = Mode::Normal;
-                self.font.request(Some(self.current));
+                self.request_font();
                 return;
             }
             _ => sel,
@@ -448,6 +457,15 @@ mod tests {
             };
             p.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
+    }
+
+    /// Font control that can change sizes; nothing is sent until a frame is drawn.
+    fn sizable_font(slides: &[crate::presentation::Slide]) -> super::super::font::FontControl {
+        super::super::font::FontControl::new(
+            crate::terminal::protocols::FontSizeCapability::GhosttyKeystroke,
+            slides,
+            std::collections::HashMap::new(),
+        )
     }
 
     #[test]
@@ -616,5 +634,128 @@ mod tests {
         assert!(!ran(true, false, true), "the remote needs --remote-exec");
         assert!(ran(true, true, true), "--remote-exec");
         assert!(!ran(false, true, true), "--no-exec wins over --remote-exec");
+    }
+
+    #[test]
+    fn help_and_overview_use_the_terminals_own_font_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.md");
+        let deck = "# One\n<!-- font_size: 4 -->\n---\n# Two\n";
+        std::fs::write(&path, deck).unwrap();
+        for typed in ["?", ":help\n", "o"] {
+            let mut p = presenter_at(deck, path.clone());
+            p.font = sizable_font(&p.slides);
+            p.font.request(None);
+            let own = p.font.take_pending();
+            p.font.request(Some(0));
+            press(&mut p, typed);
+            assert_eq!(p.font.take_pending(), own, "{typed:?}");
+            p.reload();
+            assert_eq!(p.font.take_pending(), own, "{typed:?}, then a reload");
+            press(&mut p, "\n");
+            assert_ne!(p.font.take_pending(), own, "{typed:?} closed");
+        }
+    }
+
+    #[test]
+    fn a_font_adjustment_follows_its_slide_when_reordered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.md");
+        let deck = "# A\n---\n# B\n---\n# C\n";
+        std::fs::write(&path, deck).unwrap();
+        let mut p = presenter_at(deck, path);
+        p.font = sizable_font(&p.slides);
+        press(&mut p, "]]oJ");
+        let offsets: Vec<i8> = (0..3).map(|i| p.font.offset(i)).collect();
+        assert_eq!(offsets, [0, 2, 0]);
+    }
+
+    #[test]
+    fn search_matches_text_as_it_is_shown() {
+        for (slide, query) in [
+            ("some **bold** words", "some bold words"),
+            ("run `cargo test` now", "run cargo test now"),
+            ("see [the docs](https://x.dev/a) first", "the docs first"),
+            ("see [the docs](https://x.dev/a) first", "x.dev/a"),
+            ("```diagram\nClient -> Server\n```", "server"),
+            ("<!-- footer: Acme 2026 -->", "acme"),
+        ] {
+            let mut p = presenter(&format!("# One\n---\n# Two\n{slide}"));
+            press(&mut p, &format!("/{query}\n"));
+            assert_eq!(p.current, 1, "{query:?} in {slide:?}");
+        }
+    }
+
+    #[test]
+    fn messages_show_while_the_status_bar_is_hidden() {
+        let mut p = presenter("# One\n<!-- align: center -->\n<!-- fullscreen -->");
+        let before = screen(&mut p);
+        assert!(!before.last().unwrap().contains("1 / 1"));
+        press(&mut p, ":nope\n");
+        let after = screen(&mut p);
+        assert!(after.last().unwrap().contains("unknown command “nope”"));
+        assert_eq!(before[..19], after[..19], "the slide does not move");
+    }
+
+    #[test]
+    fn the_wheel_does_not_scroll_behind_a_blank_screen() {
+        let items: String = (0..60).map(|i| format!("- item {i}\n")).collect();
+        let mut p = presenter(&format!("# Long\n{items}"));
+        p.compose();
+        press(&mut p, "b");
+        p.handle_event(Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(p.scroll, 0);
+    }
+
+    #[test]
+    fn help_lists_every_command_on_common_terminal_sizes() {
+        for (width, height) in [(80, 24), (100, 30), (120, 40)] {
+            let mut p = presenter("# One");
+            (p.width, p.height) = (width, height);
+            press(&mut p, "?");
+            let rows = screen(&mut p);
+            for key in ["J K", "Ctrl+E", "> <", ":theme <slug>", "q  Ctrl+C"] {
+                assert!(
+                    rows.iter().any(|r| r.contains(key)),
+                    "{key} at {width}x{height}:\n{}",
+                    rows.join("\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kitty_image_is_sent_again_after_a_resize_back_to_the_same_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("pic.png");
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 40, 40, 255]))
+            .save(&png)
+            .unwrap();
+        let mut p = presenter(&format!("# Pic\n![]({})", png.display()));
+        let protocol = crate::terminal::protocols::ImageProtocol::Kitty;
+        p.images = super::super::images::ImageStore::new(protocol, &p.slides);
+        let settle = |p: &mut Presenter| {
+            let mut out = Vec::new();
+            for _ in 0..3 {
+                if p.images.wait() {
+                    p.invalidate();
+                }
+                p.render(&mut out).unwrap();
+            }
+            String::from_utf8(out).unwrap()
+        };
+        assert!(settle(&mut p).contains("a=p,"));
+        // As when help changes the font size and closing it changes it back.
+        p.handle_event(Event::Resize(60, 20));
+        let again = settle(&mut p);
+        assert!(
+            again.contains("a=t,") && again.contains("a=p,"),
+            "{again:?}"
+        );
     }
 }

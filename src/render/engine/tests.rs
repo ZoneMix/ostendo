@@ -208,6 +208,47 @@ fn a_one_row_terminal_shows_a_scrolling_slide_without_panicking() {
     assert_eq!(screen(&mut p).len(), 1);
 }
 
+/// A window can be dragged to any size mid-talk; the deck that shows every
+/// feature must lay out at all of them.
+#[test]
+fn every_feature_composes_at_any_terminal_size() {
+    // Mermaid blocks would start a browser each.
+    let deck = include_str!("../../../presentations/examples/test_presentation.md")
+        .replace("mermaid", "text");
+    let emoji = "⚠\u{fe0f}".repeat(12);
+    let deck = format!(
+        "{deck}\n---\n# {emoji}\n- {emoji}\n\n```chart\n{emoji}: 5\n```\n---\n# {emoji}\n\n```sh\n{emoji}\n```\n\n| {emoji} |\n|---|\n| {emoji} |"
+    );
+    let mut p = presenter(&deck);
+    p.audience_url = Some("http://192.168.1.20:8766".to_string());
+    p.images.wait();
+    for (width, height) in [
+        (1, 1),
+        (2, 3),
+        (3, 40),
+        (5, 9),
+        (9, 2),
+        (17, 6),
+        (34, 24),
+        (61, 4),
+    ] {
+        (p.width, p.height) = (width, height);
+        for slide in 0..p.slides.len() {
+            p.goto_slide(slide);
+            p.step = p.slides[slide].steps.len();
+            for (notes, side) in [(false, false), (true, false), (true, true)] {
+                (p.show_notes, p.notes_side) = (notes, side);
+                p.compose();
+            }
+        }
+        for mode in [Mode::Help, Mode::Overview, Mode::Command, Mode::Search] {
+            p.mode = mode;
+            p.compose();
+        }
+        p.mode = Mode::Normal;
+    }
+}
+
 #[test]
 fn the_remote_learns_what_comes_next() {
     let mut p = presenter("# Build\n- a\n<!-- pause -->\n- b\n---\n# Summary");
@@ -337,7 +378,7 @@ fn images_encode_in_the_background_without_moving_the_slide() {
     p.height = 20;
     let sixel = |p: &mut Presenter| match &p.compose().images[..] {
         [img] => match &img.kind {
-            display::ImageKind::Inline(data) => data.to_string(),
+            display::ImageKind::Inline { data, .. } => data.to_string(),
             display::ImageKind::Kitty { .. } => unreachable!(),
         },
         other => panic!("{} images", other.len()),
@@ -358,4 +399,188 @@ fn images_encode_in_the_background_without_moving_the_slide() {
         row_of(&screen(&mut p), "After"),
         "the image's cells were held while it encoded"
     );
+}
+
+#[test]
+fn a_reload_that_fails_says_so_and_keeps_the_deck() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let deck = "# One\n---\n# Two";
+    let mut p = presenter_at(deck, path.clone());
+    let mut bar_after = |contents: Option<&[u8]>| {
+        match contents {
+            Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+            None => assert!(!path.exists()),
+        }
+        p.reload();
+        screen(&mut p).pop().unwrap()
+    };
+    let missing = bar_after(None);
+    assert!(missing.contains("cannot reload deck.md"), "{missing}");
+    let binary = bar_after(Some(b"# \xff\xfe"));
+    assert!(binary.contains("cannot reload deck.md"), "{binary}");
+    assert!(binary.contains("1 / 2"), "{binary}");
+    let good = bar_after(Some(deck.as_bytes()));
+    assert!(
+        !good.contains("cannot"),
+        "the message is out of date: {good}"
+    );
+}
+
+#[test]
+fn the_overview_selection_stays_on_a_deck_that_got_shorter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let mut p = presenter_at("# One\n---\n# Two\n---\n# Three", path.clone());
+    p.mode = Mode::Overview;
+    p.overview_sel = 2;
+    std::fs::write(&path, "# One\n---\n# Two").unwrap();
+    p.reload();
+    let header = screen(&mut p).remove(0);
+    assert!(header.contains("2 / 2"), "{header}");
+}
+
+#[test]
+fn a_reload_applies_the_shown_slides_fullscreen_directive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let deck = "# One\n---\n# Two\n---\n# Three";
+    let mut p = presenter_at(deck, path.clone());
+    let bar_after = |p: &mut Presenter, text: String| {
+        std::fs::write(&path, text).unwrap();
+        p.reload();
+        screen(p).pop().unwrap()
+    };
+    let hidden = bar_after(&mut p, deck.replace("Two", "Two\n<!-- fullscreen -->"));
+    assert!(!hidden.contains("2 / 3"), "{hidden}");
+    p.mode = Mode::Overview;
+    p.overview_sel = 0;
+    p.move_slide(true);
+    p.mode = Mode::Normal;
+    let still_hidden = screen(&mut p).pop().unwrap();
+    assert!(!still_hidden.contains(" / 3"), "{still_hidden}");
+    let back = bar_after(&mut p, deck.to_string());
+    assert!(back.contains(" / 3"), "{back}");
+}
+
+#[test]
+fn code_runs_from_the_first_block_after_a_reload_shows_another_slide() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let block = |word: &str| format!("```sh +exec\necho {word}\n```\n");
+    let deck = format!("# A\n{0}{0}---\n# B\n{1}{1}", block("a"), block("b"));
+    let mut p = presenter_at(&deck, path.clone());
+    p.exec_block = 1;
+    std::fs::write(&path, format!("{deck}\nedited")).unwrap();
+    p.reload();
+    p.execute_code();
+    assert_eq!((p.current, p.exec_block), (1, 0));
+}
+
+#[test]
+fn a_reload_applies_a_new_front_matter_theme_unless_another_was_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let deck = |theme: &str| format!("---\ntheme: {theme}\n---\n# One");
+    let edit = |p: &mut Presenter, text: &str| {
+        std::fs::write(&path, text).unwrap();
+        p.reload();
+        p.theme.slug.clone()
+    };
+    let mut p = presenter_at(&deck("terminal_green"), path.clone());
+    assert_eq!(edit(&mut p, &deck("nord")), "nord");
+    edit(&mut p, &deck("nrod"));
+    let bar = screen(&mut p).pop().unwrap();
+    assert!(bar.contains("did you mean 'nord'"), "{bar}");
+
+    let dracula = p.registry.get("dracula").unwrap();
+    p.set_base_theme(dracula);
+    assert_eq!(edit(&mut p, &deck("nord")), "dracula", "chosen live");
+
+    // `presenter_at` passes its theme the way --theme does.
+    let mut p = presenter_at("# One", path.clone());
+    assert_eq!(edit(&mut p, &deck("nord")), "terminal_green", "--theme");
+}
+
+#[test]
+fn a_recording_contains_the_kitty_images_it_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let (png, cast) = (dir.path().join("pic.png"), dir.path().join("talk.cast"));
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 40, 40, 255]))
+        .save(&png)
+        .unwrap();
+    let mut p = presenter(&format!("# Pic\n![]({})", png.display()));
+    p.images = images::ImageStore::new(ImageProtocol::Kitty, &p.slides);
+    p.recorder = Some(record::Recorder::create(&cast, 60, 20, "Pic").unwrap());
+    for _ in 0..3 {
+        p.images.wait();
+        p.invalidate();
+        p.render(&mut Vec::new()).unwrap();
+    }
+    p.recorder = None;
+    let text = std::fs::read_to_string(&cast).unwrap();
+    let sent = text.find("a=t,").expect("the image data is recorded");
+    assert!(sent < text.find("a=p,").expect("the image is placed"));
+}
+
+#[test]
+fn a_regenerated_image_shows_after_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, png) = (dir.path().join("deck.md"), dir.path().join("plot.png"));
+    let draw = |rgb: [u8; 3], age: u64| {
+        let [r, g, b] = rgb;
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([r, g, b, 255]))
+            .save(&png)
+            .unwrap();
+        let time = std::time::SystemTime::now() - Duration::from_secs(age);
+        let file = std::fs::File::options().write(true).open(&png).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    draw([200, 0, 0], 60);
+    let deck = format!("# Plot\n![]({})", png.display());
+    std::fs::write(&path, &deck).unwrap();
+    let mut p = presenter_at(&deck, path);
+    let pixel = |p: &mut Presenter| {
+        p.images.wait();
+        p.invalidate();
+        let rows = p.compose().rows;
+        let spans = rows.iter().flat_map(|r| &r.line.spans);
+        spans.filter(|s| s.text == "▀").find_map(|s| s.fg)
+    };
+    let rgb = |r, g, b| Some(Color::Rgb { r, g, b });
+    assert_eq!(pixel(&mut p), rgb(200, 0, 0));
+    draw([0, 0, 200], 30);
+    p.reload();
+    assert_eq!(pixel(&mut p), rgb(0, 0, 200));
+}
+
+#[test]
+fn an_image_the_encoder_cannot_handle_does_not_stop_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = |name: &str, width, height| {
+        let png = dir.path().join(name);
+        image::RgbaImage::from_pixel(width, height, image::Rgba([200, 40, 40, 255]))
+            .save(&png)
+            .unwrap();
+        png.display().to_string()
+    };
+    let (thin, fine) = (image("thin.png", 1, 3000), image("fine.png", 64, 32));
+    let mut p = presenter(&format!("# Thin\n![]({thin})\n---\n# Fine\n![]({fine})"));
+    p.images = images::ImageStore::new(ImageProtocol::Sixel, &p.slides);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let settle = |p: &mut Presenter| {
+        while p.images.busy() && Instant::now() < deadline {
+            p.images.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        p.invalidate();
+        p.compose()
+    };
+    settle(&mut p);
+    settle(&mut p);
+    p.goto_slide(1);
+    settle(&mut p);
+    let shown = settle(&mut p).images;
+    let drawn = |i: &display::PlacedImage| matches!(&i.kind, display::ImageKind::Inline { data, .. } if !data.is_empty());
+    assert!(shown.iter().any(drawn));
 }

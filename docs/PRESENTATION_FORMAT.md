@@ -24,6 +24,9 @@ duration: 25m
 ---
 ```
 
+Values may be quoted, and `#` starts a comment, after a value only with a space
+on each side.
+
 | Key | Effect |
 |---|---|
 | `title` | Shown in the status bar and used as the exported document title |
@@ -48,28 +51,32 @@ diagram gives up rows when the slide would otherwise need scrolling;
   becomes paragraphs (consecutive lines join into one paragraph).
 - Lists: `-`, `*`, or `+` followed by a space; indent two spaces per level
   (three levels). Ordered items (`1.`, `2)`) keep their numbers, and task
-  items (`- [ ] todo`, `- [x] done`) show a box or a check.
+  items (`- [ ] todo`, `- [x] done`) show a box or a check. An indented line
+  right below an item continues it.
 - Inline: `**bold**`, `*italic*` or `_italic_`, `` `code` ``, `~~strike~~`,
   nestable (`**bold with `code`**`). Underscores inside words (`snake_case`)
-  stay literal.
+  stay literal, and a backslash makes any punctuation literal (`\*`, `\_`, `\[`).
 - Links: `[text](https://…)`, `<https://…>`, and bare `https://…` URLs are
   underlined and clickable in terminals with hyperlink support (Kitty,
   Ghostty, iTerm2, WezTerm, GNOME Terminal, Windows Terminal).
-- Tables: standard pipe tables; `:---`, `:---:`, `---:` set alignment. Wide
-  tables shrink their columns and wrap cells.
+- Tables: standard pipe tables; `:---`, `:---:`, `---:` set alignment, and `\|`
+  is a pipe within a cell. Wide tables shrink their columns and wrap cells.
 - Block quotes: `> text`. A line starting with `— ` or `-- ` is shown as an
   attribution.
 - Callouts (GitHub alert syntax): a quote whose first line is `[!NOTE]`,
   `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, or `[!CAUTION]` becomes a colored
   panel. Text after the marker replaces the heading: `> [!TIP] Pro move`.
 - Math: `$…$` inside text, `$$…$$` on lines of its own (see [Math](#math)).
-- Images: `![alt](path)`, relative to the markdown file. The alt text becomes a
-  caption in text-based rendering.
+- Images: `![alt](path)` on a line of its own, relative to the markdown file, one
+  per slide (and per column). The alt text becomes a caption in text-based
+  rendering.
 - Code fences, diagrams, and Mermaid blocks (below).
 
 `---` inside a code fence or an HTML comment does not end the slide. A fence
 left open ends with its slide when its only closer lies past a `---` and a new
-fence like ```` ```python ````. `--validate` reports every fence left open.
+fence like ```` ```python ````. A comment left open ends the same way, at a `---`
+with another comment after it. `--validate` reports every fence and comment left
+open.
 
 ## Code blocks
 
@@ -96,7 +103,7 @@ its children when you leave the slide. Pressing Ctrl+E again after a run moves
 to the next executable block on the slide. `--no-exec` disables execution.
 
 Shared setup that should not appear on the slide goes in a preamble, prepended
-to every block of that language on the slide:
+to every block on the slide whose language is written the same way:
 
 ```markdown
 <!-- preamble_start: python -->
@@ -133,7 +140,8 @@ every slide fully built.
 
 Inside columns, a pause hides what follows it in that column, the columns
 after it, and everything after the layout, so a two-column slide can reveal
-its right side on the next press.
+its right side on the next press. A code block in a column shows only its first
+highlight group.
 
 ## Diagrams
 
@@ -161,8 +169,10 @@ presenterm: 61 ms
 ````
 
 One bar per `label: value` line, scaled to the largest value; the value may
-carry a unit (`38 ms`, `1,250`), and `#` adds a caption. `chart style=columns`
-draws vertical columns instead, good for a series (days, versions).
+carry a unit (`38 ms`, `1,250`), and `#` adds a caption. Other lines, negative
+values among them, are left out and `--validate` reports them.
+`chart style=columns` draws vertical columns instead, good for a series (days,
+versions).
 
 ## QR codes
 
@@ -230,7 +240,8 @@ installed, and shown as source otherwise.
 
 ## Directives
 
-Directives apply to the slide they are on.
+Directives apply to the slide they are on. Each fits on one line, except notes,
+and may share it with text: `- Item <!-- pause -->` shows the item only.
 
 ### Layout and text
 
@@ -239,8 +250,8 @@ Directives apply to the slide they are on.
 | `<!-- section: Name -->` | text | Section shown in the status bar; later slides inherit it |
 | `<!-- align: V -->` | `top`, `center`, `vcenter`, `hcenter` | Content alignment |
 | `<!-- title_decoration: V -->` | `underline`, `box`, `banner`, `none` | Title style (themes may set a default) |
-| `<!-- ascii_title -->` | | Title as FIGlet art, split across lines if needed |
-| `<!-- text_scale: N -->` | 2–7 | Title drawn N× larger (Kitty's text sizing; ignored elsewhere) |
+| `<!-- ascii_title -->` | or `: false` | Title as FIGlet art, split across lines if needed |
+| `<!-- text_scale: N -->` | 1–7 | Title drawn N× larger; 1 is normal size (Kitty's text sizing; ignored elsewhere) |
 | `<!-- font_size: N -->` | -20–20 | Terminal font size for this slide; 1 is your normal size, each step is ±4 pt (Kitty remote control or Ghostty on macOS) |
 | `<!-- fullscreen -->` | or `: false` | Hide the status bar on this slide |
 | `<!-- show_section: V -->` | `true`, `false` | Show the section label above the title |
@@ -285,6 +296,10 @@ of notes
 Several notes comments on one slide are joined in order. Press `n` to show
 notes under the slide; `N` / `P` scroll them.
 
+A comment ends at the first `-->`, as it does on GitHub. Notes that quote a
+directive such as `<!-- pause -->` therefore end there and the rest would show on
+the slide; `--validate` reports it. Write the directive's name alone instead.
+
 ### Images
 
 These follow the image line they apply to.
@@ -312,8 +327,9 @@ iTerm2, WezTerm) and true-color half blocks everywhere else. Animated GIFs play.
 <!-- reset_layout -->
 ```
 
-Columns hold text, bullets, code, tables, quotes and callouts, and one image
-each, in source order.
+Columns hold text, bullets, code, tables, quotes and callouts, display math, and
+one image each, in source order. A slide has one column layout; diagrams, charts,
+QR codes, polls and Mermaid blocks written in a column show below it.
 `<!-- column_separator: none -->` hides the divider;
 `<!-- column_text_scale: N -->` (2–7) enlarges column text on Kitty.
 
@@ -330,3 +346,32 @@ animation, the transition only clears the previous slide and the entrance
 reveals the new one. Loop animations run while the slide is shown and can be
 limited to part of it: `sparkle(figlet)` affects only an `ascii_title`, and
 `spin(image)` only character-art images. Repeat the directive to combine loops.
+
+## Exports
+
+`--export html` and `--export pdf` draw each slide on a 16:9 page in its own
+theme, fully built and without animations. They differ from the terminal in a
+few ways:
+
+- Nothing scrolls. A slide with too much on it shrinks until it fits, images
+  first.
+- `font_size` is ignored, since it sets the terminal's font. `text_scale` and
+  `column_text_scale` work everywhere, not only on Kitty.
+- Images are embedded as they are, also with `image_render: ascii`.
+
+The HTML file needs no network and no other files. Its keys:
+
+| Key | Action |
+|---|---|
+| `→` `l` `Space` `PageDown` | Next slide |
+| `←` `h` `Backspace` `PageUp` | Previous slide |
+| `Home` / `End` | First / last slide |
+| `n` | Speaker notes |
+
+On a touch screen, swipe, or tap the right side to go on and the left third to
+go back. The address ends in the slide number, so `talk.html#12` links to
+slide 12.
+
+The PDF has one page per slide and is printed by Chrome, Chromium, Edge or
+Brave, whichever is installed. Without one, open the HTML export in another
+browser and print it.

@@ -55,6 +55,7 @@
 var main = document.getElementById("main");
 var statusEl = document.getElementById("status");
 var ws = null, poll = null, memory = {};
+var run = "", shown = null, buttons = [], totalEl = null;
 
 function el(tag, cls, text) {
   var e = document.createElement(tag);
@@ -63,45 +64,60 @@ function el(tag, cls, text) {
   return e;
 }
 
-// A refresh opens a new connection, which the server would let vote again.
+// A refresh opens a new connection, which the server would let vote again. A
+// poll has the same id every time the deck is presented, hence the run.
+function voteKey(id) { return "ostendo-vote-" + run + "-" + id; }
+
 function myVote(id) {
-  if (id in memory) return memory[id];
-  try { return localStorage.getItem("ostendo-vote-" + id); } catch (e) { return null; }
+  var key = voteKey(id);
+  if (key in memory) return memory[key];
+  try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+
+// Builds a poll once: every vote in the room sends an update, and replacing a
+// button under someone's finger would lose their tap.
+function build() {
+  shown = poll.id;
+  main.textContent = "";
+  main.appendChild(el("h1", "", poll.question));
+  buttons = poll.options.map(function (text, i) {
+    var button = el("button");
+    var fill = button.appendChild(el("i", "fill"));
+    var label = button.appendChild(el("span"));
+    label.appendChild(el("span", "n", String(i + 1)));
+    label.appendChild(document.createTextNode(text));
+    var count = button.appendChild(el("span", "count"));
+    button.onclick = function () { vote(i); };
+    main.appendChild(button);
+    return { button: button, fill: fill, count: count };
+  });
+  totalEl = main.appendChild(el("p", "total"));
 }
 
 function render() {
-  main.textContent = "";
   if (!poll || !poll.id) {
+    shown = null;
+    main.textContent = "";
     main.appendChild(el("p", "waiting", "Waiting for the next poll…"));
     return;
   }
-  main.appendChild(el("h1", "", poll.question));
-  var mine = myVote(poll.id);
+  if (shown !== poll.id) build();
+  var mine = myVote(poll.id), voted = mine !== null;
   var total = poll.counts.reduce(function (a, b) { return a + b; }, 0);
-  poll.options.forEach(function (text, i) {
-    var button = el("button", "option" + (mine === String(i) ? " chosen" : ""));
-    button.disabled = mine !== null;
-    var fill = el("i", "fill");
-    button.appendChild(fill);
-    var label = el("span");
-    label.appendChild(el("span", "n", String(i + 1)));
-    label.appendChild(document.createTextNode(text));
-    button.appendChild(label);
-    if (mine !== null) {
-      button.appendChild(el("span", "count", String(poll.counts[i])));
-      fill.style.width = total ? (100 * poll.counts[i] / total) + "%" : "0";
-    }
-    button.onclick = function () { vote(i); };
-    main.appendChild(button);
+  buttons.forEach(function (b, i) {
+    b.button.className = "option" + (mine === String(i) ? " chosen" : "");
+    b.button.disabled = voted;
+    b.count.textContent = voted ? String(poll.counts[i]) : "";
+    b.fill.style.width = voted && total ? (100 * poll.counts[i] / total) + "%" : "0";
   });
-  if (mine !== null) main.appendChild(el("p", "total", total + (total === 1 ? " vote" : " votes")));
+  totalEl.textContent = voted ? total + (total === 1 ? " vote" : " votes") : "";
 }
 
 function vote(i) {
   if (!ws || ws.readyState !== 1 || myVote(poll.id) !== null) return;
   ws.send(JSON.stringify({ type: "vote", poll: poll.id, option: i }));
-  memory[poll.id] = String(i);
-  try { localStorage.setItem("ostendo-vote-" + poll.id, String(i)); } catch (e) {}
+  memory[voteKey(poll.id)] = String(i);
+  try { localStorage.setItem(voteKey(poll.id), String(i)); } catch (e) {}
   render();
 }
 
@@ -110,6 +126,7 @@ function connect() {
   ws.onopen = function () { statusEl.textContent = "live"; };
   ws.onmessage = function (e) {
     var d = JSON.parse(e.data);
+    if (d.type === "run") { run = d.id; return; }
     var s = document.documentElement.style;
     if (d.bg) {
       s.setProperty("--bg", d.bg);

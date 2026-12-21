@@ -41,6 +41,27 @@ fn separator_inside_fence_or_comment_stays_in_slide() {
 }
 
 #[test]
+fn a_fence_indented_under_a_list_item_is_a_code_block() {
+    let src = concat!(
+        "# T\n1. Install\n\n   ```bash\n   # comment\n   if x; then\n     y\n   ---\n",
+        "      ```\n  z\n   ```\n2. Next\n---\n# U\n\t~~~\n\ta\n\t~~~",
+    );
+    let slides = parse(src);
+    assert_eq!(titles(&slides), ["T", "U"]);
+    assert_eq!(
+        slides[0].code_blocks[0].code,
+        "# comment\nif x; then\n  y\n---\n   ```\nz"
+    );
+    assert_eq!(
+        slides[0].blocks,
+        [Block::Bullets(0), Block::Code(0), Block::Bullets(1)]
+    );
+    assert_eq!(slides[1].code_blocks[0].code, "a");
+    let unclosed = "# A\n```\na\n  ```\n---\n# B";
+    assert_eq!(titles(&parse(unclosed)), ["A", "B"]);
+}
+
+#[test]
 fn unclosed_blocks_keep_content_and_end_with_the_slide() {
     let slides = parse(
         "# A\n```python\nprint(1)\n---\n# B\n```diagram\nX -> Y\n---\n# C\n<!-- preamble_start: python -->\nimport os",
@@ -53,11 +74,31 @@ fn unclosed_blocks_keep_content_and_end_with_the_slide() {
 
 #[test]
 fn front_matter_only_for_leading_key_value_block() {
-    let cases: [(&str, &[&str], &str); 4] = [
+    let cases: [(&str, &[&str], &str); 8] = [
         ("---\ntitle: Deck\n---\n# One", &["One"], "Deck"),
         ("\u{feff}---\ntitle: Deck\n---\n# One", &["One"], "Deck"),
         ("---\n# One\n---\n# Two", &["One", "Two"], ""),
         ("---\n---\n# One", &["One"], ""),
+        (
+            "---\n# settings\ntitle: Deck\ntags:\n- a\n---\n# One",
+            &["One"],
+            "Deck",
+        ),
+        (
+            "---\n# Agenda\nWhen: 10am\n---\n# Two",
+            &["Agenda", "Two"],
+            "",
+        ),
+        (
+            "---\n# My Talk\nauthor: Jane\n---\n# Two",
+            &["My Talk", "Two"],
+            "",
+        ),
+        (
+            "---\ntitle: Not settings\n- point\n---\n# Two",
+            &["", "Two"],
+            "",
+        ),
     ];
     for (src, expected, deck_title) in cases {
         let (meta, slides) = parse_presentation(src, None).unwrap();
@@ -78,6 +119,17 @@ fn front_matter_fields() {
     assert_eq!(meta.transition, "fade");
     assert_eq!(meta.theme.as_deref(), Some("nord"));
     assert_eq!(titles(&slides), ["First Slide"]);
+
+    for (value, title) in [
+        ("'Single: quoted'", "Single: quoted"),
+        ("\"Rust: a # b\" # why", "Rust: a # b"),
+        ("Rust #1 # why", "Rust #1"),
+        ("\"Fast\" and 'safe'", "\"Fast\" and 'safe'"),
+        ("It's", "It's"),
+    ] {
+        let src = format!("---\r\ntitle: {value}\r\n---\r\n# One");
+        assert_eq!(parse_presentation(&src, None).unwrap().0.title, title);
+    }
 }
 
 #[test]
@@ -88,6 +140,9 @@ fn slide_directives() {
             s.section == "Code Execution"
         }),
         ("<!-- ascii_title -->", |s| s.ascii_title),
+        ("<!-- ascii_title -->\n<!-- ascii_title: false -->", |s| {
+            !s.ascii_title
+        }),
         ("<!-- font_size: -3 -->", |s| s.font_size == Some(-3)),
         ("<!-- font_size: 99 -->", |s| s.font_size == Some(20)),
         ("<!-- text_scale: 3 -->", |s| s.text_scale == Some(3)),
@@ -192,12 +247,32 @@ fn list_depth_follows_the_parent_item_whatever_the_indent_width() {
 }
 
 #[test]
+fn an_indented_line_continues_the_item_above_it() {
+    let s =
+        &parse("# T\n- a\n  more\n  still\n- b\n\n  apart\n- c\ntext\n- d <!-- pause -->\n  e")[0];
+    let texts: Vec<&str> = s.bullets.iter().map(|b| b.text.trim()).collect();
+    assert_eq!(texts, ["a more still", "b", "c", "d"]);
+    assert_eq!(s.paragraphs, ["apart", "text", "e"]);
+    let s = &parse("# T\n<!-- column_layout: [1] -->\n<!-- column: 0 -->\n1. a\n   more")[0];
+    let column = &s.columns.as_ref().unwrap().contents[0];
+    assert_eq!(column.bullets[0].text, "1. a more");
+    assert_eq!(column.items, [ColumnItem::Bullet(0)]);
+}
+
+#[test]
 fn headings_and_rules() {
     let slide = &parse("# T\n## Sub heading\ntext\n### Third\n***\n* * *\n___\n# Second")[0];
     assert_eq!(slide.title, "T");
     assert_eq!(slide.subtitle, "**Sub heading**");
     assert_eq!(slide.paragraphs, ["text", "**Third**", "**Second**"]);
     assert!(slide.bullets.is_empty());
+    let slide = &parse("# C# ##\nsub\n ## In #\n### F#\n## **Bold** part\n### *All*\n > quote")[0];
+    assert_eq!(slide.title, "C#");
+    assert_eq!(
+        slide.paragraphs,
+        ["**In**", "**F#**", "__**Bold** part__", "__*All*__"]
+    );
+    assert_eq!(slide.block_quotes[0].lines, ["quote"]);
 }
 
 #[test]
@@ -247,6 +322,13 @@ fn fence_info_string() {
             "s",
         ),
         ("```+exec", "", Some(ExecMode::Exec), ""),
+        (
+            "```python {label: \"{a}\"} +exec",
+            "python",
+            Some(ExecMode::Exec),
+            "{a}",
+        ),
+        ("```{1|2} python +pty", "python", Some(ExecMode::Pty), ""),
         ("~~~python", "python", None, ""),
     ];
     for (open, language, exec_mode, label) in cases {
@@ -261,11 +343,43 @@ fn fence_info_string() {
 }
 
 #[test]
+fn ignored_fence_flags_are_reported() {
+    for (open, ignored) in [
+        ("```python +exce", "+exce"),
+        ("```python {1-x}", "{1-x}"),
+        ("```python {label: fib}", "{label: fib}"),
+        ("```diagram style=brackets", "style=brackets"),
+        ("```chart style=column", "style=column"),
+    ] {
+        let warning = format!("ignored '{ignored}' on a code fence");
+        assert_warns(&format!("# T\n{open}\na: 1\n```"), &[(2, &warning)]);
+    }
+    assert_warns("# T\n```rust,ignore title=\"x\" {1,3-4|all}\n```", &[]);
+}
+
+#[test]
 fn preamble_is_stored_per_language() {
     let src = "# Code\n<!-- preamble_start: python -->\nimport math\n<!-- preamble_end -->\n```python +exec\nprint(math.pi)\n```";
     let slide = &parse(src)[0];
     assert_eq!(slide.code_preambles["python"], "import math");
     assert_eq!(slide.code_blocks[0].code, "print(math.pi)");
+    let twice = "# T\n<!-- preamble_start: c -->\na\n<!-- preamble_end -->\n<!-- preamble_start: c -->\nb\n<!-- preamble_end -->";
+    assert_eq!(parse(twice)[0].code_preambles["c"], "a\nb");
+}
+
+#[test]
+fn directive_values_without_effect_are_reported() {
+    for directive in [
+        "ascii_title: maybe",
+        "loop_animation: sparkle(figlt)",
+        "image_color: reddish",
+    ] {
+        let warning = directive.split_once(": ").map(|(_, v)| format!("'{v}'"));
+        assert_warns(
+            &format!("# T\n<!-- {directive} -->"),
+            &[(2, &warning.unwrap())],
+        );
+    }
 }
 
 #[test]
@@ -279,6 +393,28 @@ fn image_directives_and_path_resolution() {
     assert_eq!(img.render_mode, ImageRenderMode::Ascii);
     assert_eq!(img.position, ImagePosition::Right);
     assert_eq!(img.color_override, "#FF0000");
+}
+
+#[test]
+fn image_paths_and_images_that_cannot_show() {
+    for (line, path) in [
+        ("![a](my pic (1).png)", "my pic (1).png"),
+        ("![a](b.png \"Title\")", "b.png"),
+        ("  ![a](b.png 'x')  ", "b.png"),
+    ] {
+        let slide = &parse(&format!("# T\n{line}"))[0];
+        let image = slide.image.as_ref().expect(line);
+        assert_eq!(image.path, Path::new(path), "{line}");
+    }
+    assert_warns("# T\n![a](a.png)\n![b](b.png)", &[(3, "replaces the last")]);
+    assert_warns(
+        "# T\n<!-- column_layout: [1, 1] -->\n<!-- column: 0 -->\n![a](a.png)\n<!-- column: 1 -->\n![b](b.png)\n<!-- reset_layout -->\n![c](c.png)",
+        &[],
+    );
+    assert_warns(
+        "# T\n- ![a](a.png)\n> see ![a](a.png) here\n\nwrite `![a](a.png)`",
+        &[(2, "alone on its line"), (3, "alone on its line")],
+    );
 }
 
 #[test]
@@ -322,6 +458,38 @@ fn columns_route_content_by_column() {
 }
 
 #[test]
+fn a_second_column_layout_keeps_the_first_ones_content() {
+    let src = concat!(
+        "# T\n<!-- column_layout: [1, 2] -->\n<!-- column: 0 -->\n- a\n<!-- reset_layout -->\nmid\n",
+        "<!-- column_layout: [1, 1, 3] -->\n<!-- column: 0 -->\n- b\n<!-- column: 2 -->\n- c",
+    );
+    let columns = parse(src)[0].columns.clone().unwrap();
+    assert_eq!(columns.ratios, [1, 2, 3]);
+    let texts = columns.contents.iter().map(|c| c.bullets.iter());
+    let texts: Vec<Vec<&str>> = texts
+        .map(|b| b.map(|b| b.text.as_str()).collect())
+        .collect();
+    assert_eq!(texts, [vec!["a", "b"], vec![], vec!["c"]]);
+    assert_warns(src, &[(7, "one column layout")]);
+}
+
+#[test]
+fn what_a_column_cannot_hold_is_reported() {
+    let in_column = |body: &str| {
+        format!("# T\n<!-- column_layout: [1, 1] -->\n<!-- column: 0 -->\n{body}\n<!-- reset_layout -->")
+    };
+    let src = in_column("```chart\na: 1\n```");
+    assert_eq!(parse(&src)[0].charts.len(), 1);
+    assert_warns(&src, &[(4, "a chart cannot go in a column")]);
+    assert_warns(&in_column("```mermaid\nA\n```"), &[(4, "Mermaid")]);
+    assert_warns(&in_column("```sh\nls\n```\n$$x$$"), &[]);
+    assert_warns(
+        "# T\n<!-- column_layout: [300, 1] -->",
+        &[(2, "'[300, 1]'")],
+    );
+}
+
+#[test]
 fn tables_keep_alignment_and_empty_cells() {
     let src = "# Slide\n| Name | Unit | Value |\n| :--- | :---: | ---: |\n| foo | m | 1 |\n| bar |  | 2 |";
     let table = &parse(src)[0].tables[0];
@@ -331,6 +499,42 @@ fn tables_keep_alignment_and_empty_cells() {
         [TableAlign::Left, TableAlign::Center, TableAlign::Right]
     );
     assert_eq!(table.rows, [["foo", "m", "1"], ["bar", "", "2"]]);
+
+    let rows = |body: &str| {
+        let table = parse(&format!("# T\n| a | b |\n|---|--:|\n{body}"))[0].tables[0].clone();
+        assert_eq!(table.alignments, [TableAlign::Left, TableAlign::Right]);
+        table.rows
+    };
+    let indented = &parse("# T\n- a\n  | h |\n  |---|\n  | 1 |")[0];
+    assert_eq!(indented.tables[0].rows, [["1"]]);
+    let open = &parse("# T\n\na | b\n--- | ---\n1 | 2\n- x | y\n\nx | y")[0];
+    assert_eq!(open.tables[0].headers, ["a", "b"]);
+    assert_eq!(open.tables[0].rows, [["1", "2"]]);
+    assert_eq!(open.bullets[0].text, "x | y");
+    assert_eq!(open.paragraphs, ["x | y"]);
+    for (body, expected) in [
+        ("| - | - |\n| 1 | 2 |", [["-", "-"], ["1", "2"]]),
+        ("| 1 | 2\n| 3 | 4 |", [["1", "2"], ["3", "4"]]),
+        ("| `x \\| y` | \\| |\n| | |", [["`x | y`", "|"], ["", ""]]),
+    ] {
+        assert_eq!(rows(body), expected, "{body}");
+    }
+}
+
+#[test]
+fn table_rows_wider_than_the_header_are_reported() {
+    assert_warns(
+        "# T\n| a | b |\n|---|---|\n| `x | y` | 1 |\n| 1 |",
+        &[(4, "more cells than the header")],
+    );
+}
+
+#[test]
+fn pipe_lines_without_a_separator_row_are_text() {
+    let s = &parse("# T\nsub\n\n| one |\n| two |\n- a\ntext\n|x|\n<!-- pause -->\nend")[0];
+    assert!(s.tables.is_empty());
+    assert_eq!(s.paragraphs, ["| one |", "| two |", "text", "|x|", "end"]);
+    assert_eq!(s.steps, [Step::Pause(5)]);
 }
 
 #[test]
@@ -443,6 +647,15 @@ fn charts_polls_and_qr_codes_parse() {
 }
 
 #[test]
+fn chart_lines_that_draw_no_bar_are_reported() {
+    let src = "# T\n```chart\n# c\n10:30: 38 ms (p50: fast)\n\nb: -5\nc: $38\n```";
+    let bars = &parse(src)[0].charts[0].bars;
+    let expected = ("10:30".to_string(), 38.0, "38 ms (p50: fast)".to_string());
+    assert_eq!(bars, &[expected]);
+    assert_warns(src, &[(6, "chart line"), (7, "chart line")]);
+}
+
+#[test]
 fn front_matter_duration_is_minutes_unless_marked() {
     let minutes = |v: &str| {
         let src = format!("---\nduration: {v}\n---\n# One");
@@ -480,7 +693,7 @@ fn pauses_inside_columns_tag_the_items_after_them() {
 fn templates_apply_their_directives_where_they_appear() {
     let src = concat!(
         "---\ntitle: T\ntemplates:\n  divider:\n    align: center\n    title_decoration: box\n",
-        "  title:\n    align: top\n---\n",
+        "  title:\n    ascii_title:\n    align: hcenter\n---\n",
         "# A\n<!-- template: divider -->\n<!-- title_decoration: underline -->\n---\n",
         "# B\n<!-- template: closing -->\n---\n",
         "# C\n<!-- template: title -->\n---\n",
@@ -502,8 +715,8 @@ fn templates_apply_their_directives_where_they_appear() {
     assert_eq!(s[1].loop_animations[0].1.as_deref(), Some("figlet"));
     assert_eq!(
         (s[2].alignment, s[2].ascii_title),
-        (Some(SlideAlignment::Top), false),
-        "a deck template replaces the built-in of the same name"
+        (Some(SlideAlignment::HCenter), true),
+        "a deck template replaces the built-in, and may set a directive without a value"
     );
     assert_eq!(meta.warnings[0].message, "unknown template 'nope'");
 }
@@ -545,6 +758,14 @@ fn display_math_blocks_and_math_in_titles() {
         "<!-- column_layout: [1, 1] -->\n<!-- column: 1 -->\n$$ \\alpha $$",
     ))[0];
     assert_eq!(s.title, "Area πr²");
+    let titles = [
+        ("Save \\$5 or $x^2$", "Save $5 or x²"),
+        ("**Bold** \\* `a_b` [link](https://a.b)", "Bold * a_b link"),
+        ("snake_case 2 * 3 * 4", "snake_case 2 * 3 * 4"),
+    ];
+    for (source, title) in titles {
+        assert_eq!(parse(&format!("# {source}"))[0].title, title);
+    }
     assert_eq!(
         s.blocks,
         [
@@ -589,4 +810,107 @@ fn a_code_block_missing_its_closer_does_not_swallow_the_next_slide() {
         .map(|w| (w.line, w.message.as_str()))
         .collect();
     assert_eq!(got, [(2, "code block has no closing fence")]);
+}
+
+/// Each warning of `src` as (line, message).
+fn warnings(src: &str) -> Vec<(usize, String)> {
+    let (meta, _) = parse_presentation(src, None).unwrap();
+    let warnings = meta.warnings.into_iter();
+    warnings.map(|w| (w.line, w.message)).collect()
+}
+
+/// Asserts that `src` warns once per entry, at that line and with that text in the message.
+#[track_caller]
+fn assert_warns(src: &str, expected: &[(usize, &str)]) {
+    let got = warnings(src);
+    let matches = got.len() == expected.len()
+        && got
+            .iter()
+            .zip(expected)
+            .all(|((line, message), (at, text))| line == at && message.contains(text));
+    assert!(matches, "{src}\n got {got:?}\nwant {expected:?}");
+}
+
+#[test]
+fn a_comment_that_ends_early_or_never_is_reported() {
+    let leak = "# T\n<!-- notes:\nSHOW: <!-- pause --> steps\nsecret\n-->\n- a";
+    let s = &parse(leak)[0];
+    assert_eq!(s.notes, "SHOW: <!-- pause", "it ends where GitHub ends it");
+    assert_warns(
+        leak,
+        &[
+            (3, "inside the comment from line 2"),
+            (5, "`-->` outside a comment"),
+        ],
+    );
+    for (comment, warning) in [
+        (
+            "<!-- notes: a <!-- pause --> secret -->",
+            "inside the comment from line 2",
+        ),
+        ("<!-- notes: a --> b, secret -->", "`-->` outside a comment"),
+        ("<!-- notes: a\nb --> secret", "is hidden"),
+    ] {
+        let src = format!("# T\n{comment}\n- b");
+        let at = 1 + comment.lines().count();
+        assert_warns(&src, &[(at, warning)]);
+        let s = &parse(&src)[0];
+        assert!(
+            s.paragraphs.is_empty() && s.subtitle.is_empty(),
+            "{comment}"
+        );
+    }
+    assert_warns(
+        "# T\n<!-- notes: hidden\n- b",
+        &[(2, "comment has no closing `-->`")],
+    );
+    assert_warns(
+        "# T\n<!-- preamble_start: python -->\nimport x",
+        &[(2, "preamble has no `preamble_end`")],
+    );
+}
+
+#[test]
+fn an_unclosed_comment_does_not_swallow_the_next_slide() {
+    let src = "# A\n<!-- notes:\nforgot\n---\n# B\n- b\n<!-- pause -->\n- c\n---\n# C";
+    assert_eq!(titles(&parse(src)), ["A", "B", "C"]);
+    assert_warns(src, &[(2, "comment has no closing `-->`")]);
+}
+
+#[test]
+fn text_and_comments_share_a_line() {
+    let s = &parse(concat!(
+        "# T <!-- notes: one -->\n",
+        "- a <!-- notes: two -->\n",
+        "<!-- pause --> - b\n",
+        "- c <!-- pause -->\n",
+        "- d <!-- notes: three\nfour -->\nend\n",
+        "- `<!-- pause -->` and a <!-- b\n\n",
+        "- e",
+    ))[0];
+    assert_eq!(s.title, "T");
+    let bullets: Vec<&str> = s.bullets.iter().map(|b| b.text.trim()).collect();
+    assert_eq!(
+        bullets,
+        ["a", "b", "c", "d", "`<!-- pause -->` and a <!-- b", "e"]
+    );
+    assert!(s.bullets.iter().all(|b| b.depth == 0));
+    assert_eq!(s.paragraphs, ["end"]);
+    assert_eq!(s.notes, "one\ntwo\nthree\nfour");
+    assert_eq!(s.steps, [Step::Pause(1), Step::Pause(2)]);
+}
+
+#[test]
+fn comments_over_several_lines_hold_notes_or_say_why_not() {
+    let s = &parse("# T\n<!--\nnotes: a\nb\n-->\n<!-- notes :\nc\n-->")[0];
+    assert_eq!(s.notes, "a\nb\nc");
+    for (comment, warning) in [
+        ("<!-- notes\nx\n-->", "notes need a colon"),
+        ("<!-- Notes:\nx\n-->", "did you mean 'notes'"),
+        ("<!-- footer: a\nb -->", "'footer' must be on one line"),
+        ("<!-- image-scale: 40 -->", "did you mean 'image_scale'"),
+    ] {
+        assert_warns(&format!("# T\n{comment}"), &[(2, warning)]);
+    }
+    assert_warns("# T\n<!--\nTODO: reword\nthis\n-->", &[]);
 }
