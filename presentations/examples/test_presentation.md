@@ -1823,7 +1823,7 @@ VERIFY: --export flag produces valid HTML
 <!-- font_size: 4 -->
 
 - Export with `--export pdf -o slides.pdf`
-- Uses headless Chrome or wkhtmltopdf
+- Uses headless Chrome, Chromium, Edge or Brave
 - One page per slide
 - Preserves layout and colors
 
