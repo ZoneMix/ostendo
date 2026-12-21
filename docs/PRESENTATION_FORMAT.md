@@ -330,3 +330,32 @@ animation, the transition only clears the previous slide and the entrance
 reveals the new one. Loop animations run while the slide is shown and can be
 limited to part of it: `sparkle(figlet)` affects only an `ascii_title`, and
 `spin(image)` only character-art images. Repeat the directive to combine loops.
+
+## Exports
+
+`--export html` and `--export pdf` draw each slide on a 16:9 page in its own
+theme, fully built and without animations. They differ from the terminal in a
+few ways:
+
+- Nothing scrolls. A slide with too much on it shrinks until it fits, images
+  first.
+- `font_size` is ignored, since it sets the terminal's font. `text_scale` and
+  `column_text_scale` work everywhere, not only on Kitty.
+- Images are embedded as they are, also with `image_render: ascii`.
+
+The HTML file needs no network and no other files. Its keys:
+
+| Key | Action |
+|---|---|
+| `→` `l` `Space` `PageDown` | Next slide |
+| `←` `h` `Backspace` `PageUp` | Previous slide |
+| `Home` / `End` | First / last slide |
+| `n` | Speaker notes |
+
+On a touch screen, swipe, or tap the right side to go on and the left third to
+go back. The address ends in the slide number, so `talk.html#12` links to
+slide 12.
+
+The PDF has one page per slide and is printed by Chrome, Chromium, Edge or
+Brave, whichever is installed. Without one, open the HTML export in another
+browser and print it.
