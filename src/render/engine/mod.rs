@@ -90,6 +90,8 @@ pub struct Presenter {
     registry: ThemeRegistry,
     /// The theme the user chose; `theme` may differ on slides that override it.
     base_theme: Theme,
+    /// `--theme` outranks the front matter, also when a reload changes that.
+    theme_from_cli: bool,
     theme: Theme,
     accent_override: Option<Color>,
     palette: palette::Palette,
@@ -140,6 +142,8 @@ impl Presenter {
             Some(theme) if !cfg.theme_explicit => theme,
             _ => cfg.theme,
         };
+        let theme_from_cli =
+            cfg.theme_explicit && cfg.meta.theme.as_deref() != Some(base_theme.slug.as_str());
         let accent_override = crate::theme::colors::hex_to_color(&cfg.meta.accent);
         let palette = palette::Palette::new(&base_theme, accent_override);
         let current = cfg
@@ -199,6 +203,7 @@ impl Presenter {
             last_search: String::new(),
             theme: base_theme.clone(),
             base_theme,
+            theme_from_cli,
             registry,
             accent_override,
             palette,

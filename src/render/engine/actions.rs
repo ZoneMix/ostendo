@@ -88,6 +88,13 @@ impl Presenter {
         self.notice
             .take_if(|(text, _)| text.starts_with(RELOAD_FAILED));
         self.accent_override = crate::theme::colors::hex_to_color(&meta.accent);
+        let chosen = |slug: &String| *slug != self.base_theme.slug;
+        let overridden = self.theme_from_cli || self.meta.theme.as_ref().is_some_and(chosen);
+        if !overridden && meta.theme != self.meta.theme {
+            if let Some(theme) = meta.theme.as_deref().and_then(|slug| self.find_theme(slug)) {
+                self.base_theme = theme;
+            }
+        }
         self.meta = meta;
         self.images.preload(&slides);
         self.font.set_directives(&slides);

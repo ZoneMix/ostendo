@@ -476,3 +476,28 @@ fn code_runs_from_the_first_block_after_a_reload_shows_another_slide() {
     p.execute_code();
     assert_eq!((p.current, p.exec_block), (1, 0));
 }
+
+#[test]
+fn a_reload_applies_a_new_front_matter_theme_unless_another_was_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let deck = |theme: &str| format!("---\ntheme: {theme}\n---\n# One");
+    let edit = |p: &mut Presenter, text: &str| {
+        std::fs::write(&path, text).unwrap();
+        p.reload();
+        p.theme.slug.clone()
+    };
+    let mut p = presenter_at(&deck("terminal_green"), path.clone());
+    assert_eq!(edit(&mut p, &deck("nord")), "nord");
+    edit(&mut p, &deck("nrod"));
+    let bar = screen(&mut p).pop().unwrap();
+    assert!(bar.contains("did you mean 'nord'"), "{bar}");
+
+    let dracula = p.registry.get("dracula").unwrap();
+    p.set_base_theme(dracula);
+    assert_eq!(edit(&mut p, &deck("nord")), "dracula", "chosen live");
+
+    // `presenter_at` passes its theme the way --theme does.
+    let mut p = presenter_at("# One", path.clone());
+    assert_eq!(edit(&mut p, &deck("nord")), "terminal_green", "--theme");
+}

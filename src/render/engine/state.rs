@@ -22,6 +22,17 @@ impl Presenter {
         self.font.request((!covered).then_some(self.current));
     }
 
+    /// The theme called `slug`; says so when there is none.
+    pub(crate) fn find_theme(&mut self, slug: &str) -> Option<Theme> {
+        let theme = self.registry.get(slug);
+        if theme.is_none() {
+            let slugs = self.registry.list();
+            let slugs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+            self.notify(crate::markdown::parser::unknown("theme", slug, &slugs));
+        }
+        theme
+    }
+
     /// Sets the user's theme (`:theme`, `D`, remote); slide overrides still apply.
     pub(crate) fn set_base_theme(&mut self, theme: Theme) {
         self.base_theme = theme;
