@@ -41,6 +41,27 @@ fn separator_inside_fence_or_comment_stays_in_slide() {
 }
 
 #[test]
+fn a_fence_indented_under_a_list_item_is_a_code_block() {
+    let src = concat!(
+        "# T\n1. Install\n\n   ```bash\n   # comment\n   if x; then\n     y\n   ---\n",
+        "      ```\n  z\n   ```\n2. Next\n---\n# U\n\t~~~\n\ta\n\t~~~",
+    );
+    let slides = parse(src);
+    assert_eq!(titles(&slides), ["T", "U"]);
+    assert_eq!(
+        slides[0].code_blocks[0].code,
+        "# comment\nif x; then\n  y\n---\n   ```\nz"
+    );
+    assert_eq!(
+        slides[0].blocks,
+        [Block::Bullets(0), Block::Code(0), Block::Bullets(1)]
+    );
+    assert_eq!(slides[1].code_blocks[0].code, "a");
+    let unclosed = "# A\n```\na\n  ```\n---\n# B";
+    assert_eq!(titles(&parse(unclosed)), ["A", "B"]);
+}
+
+#[test]
 fn unclosed_blocks_keep_content_and_end_with_the_slide() {
     let slides = parse(
         "# A\n```python\nprint(1)\n---\n# B\n```diagram\nX -> Y\n---\n# C\n<!-- preamble_start: python -->\nimport os",

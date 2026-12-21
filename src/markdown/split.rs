@@ -3,16 +3,24 @@
 use super::comments::{comment_ends_in, opens_comment};
 use super::regex_patterns::FRONT_MATTER_KV_RE;
 
-/// A ```` ``` ```` or `~~~` fence marker (3+ characters at column 0).
+/// A ```` ``` ```` or `~~~` fence marker (3+ characters), indented under a list item or not.
 #[derive(Clone, Copy)]
 pub(super) struct Fence {
     tilde: bool,
     len: usize,
+    indent: usize,
+}
+
+/// Bytes of leading spaces and tabs.
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
 }
 
 impl Fence {
     /// Returns the fence and its trimmed info string.
     pub(super) fn parse(line: &str) -> Option<(Fence, &str)> {
+        let indent = indent_of(line);
+        let line = &line[indent..];
         let ch = *line
             .as_bytes()
             .first()
@@ -26,33 +34,41 @@ impl Fence {
             Fence {
                 tilde: ch == b'~',
                 len,
+                indent,
             },
             info.trim(),
         ))
     }
 
-    /// Whether the block, before its closer, passes a `---` and then a new opener
-    /// such as ```` ```python ````. That closer belongs to the later block: this one
-    /// was left open, and pairing them would merge the slides in between.
-    fn reaches_into_next_slide(self, body: &[&str]) -> bool {
+    /// Whether the block that starts above `body` closes in it. One that passes a `---`
+    /// and then a new opener such as ```` ```python ```` was left open: the closer further
+    /// down belongs to the later block, and pairing them would merge the slides in between.
+    fn closes_in(self, body: &[&str]) -> bool {
         let mut crossed = false;
         for line in body {
             if self.is_closed_by(line) {
-                return false;
+                return true;
             }
             if line.trim_end() == "---" {
                 crossed = true;
             } else if crossed
                 && matches!(Fence::parse(line), Some((f, info)) if f.tilde == self.tilde && !info.is_empty())
             {
-                return true;
+                return false;
             }
         }
         false
     }
 
+    /// A marker indented deeper than the opener is part of the code.
     pub(super) fn is_closed_by(self, line: &str) -> bool {
-        matches!(Fence::parse(line), Some((close, "")) if close.tilde == self.tilde && close.len >= self.len)
+        matches!(Fence::parse(line), Some((close, ""))
+            if close.tilde == self.tilde && close.len >= self.len && close.indent <= self.indent)
+    }
+
+    /// A line of the block without the indentation the fence itself has.
+    pub(super) fn dedent(self, line: &str) -> &str {
+        &line[indent_of(line).min(self.indent)..]
     }
 }
 
@@ -82,7 +98,7 @@ pub(super) fn split_front_matter<'a>(
 
 /// Splits on `---` lines outside fences and multi-line comments, returning the line
 /// range of each slide. An opener with no closer anywhere below is an ordinary line, so
-/// one unclosed fence cannot swallow the deck; see also [`Fence::reaches_into_next_slide`]
+/// one unclosed fence cannot swallow the deck; see also [`Fence::closes_in`]
 /// and [`comment_ends_in`].
 pub(super) fn split_slides(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
     let last_comment_end = lines.iter().rposition(|l| l.contains("-->"));
@@ -112,7 +128,7 @@ pub(super) fn split_slides(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
             start = i + 1;
         } else if let Some((open, _)) = Fence::parse(line) {
             if longest_close[i + 1][usize::from(open.tilde)] >= open.len
-                && !open.reaches_into_next_slide(&lines[i + 1..])
+                && open.closes_in(&lines[i + 1..])
             {
                 fence = Some(open);
             }

@@ -783,7 +783,7 @@ impl<'a> SlideBuilder<'a> {
             Some(OpenBlock::Fence { fence, lines, .. }) => {
                 let closed = fence.is_closed_by(line);
                 if !closed {
-                    lines.push(line.to_string());
+                    lines.push(fence.dedent(line).to_string());
                 }
                 closed
             }
