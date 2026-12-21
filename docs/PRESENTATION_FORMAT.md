@@ -249,8 +249,8 @@ and may share it with text: `- Item <!-- pause -->` shows the item only.
 | `<!-- section: Name -->` | text | Section shown in the status bar; later slides inherit it |
 | `<!-- align: V -->` | `top`, `center`, `vcenter`, `hcenter` | Content alignment |
 | `<!-- title_decoration: V -->` | `underline`, `box`, `banner`, `none` | Title style (themes may set a default) |
-| `<!-- ascii_title -->` | | Title as FIGlet art, split across lines if needed |
-| `<!-- text_scale: N -->` | 2–7 | Title drawn N× larger (Kitty's text sizing; ignored elsewhere) |
+| `<!-- ascii_title -->` | or `: false` | Title as FIGlet art, split across lines if needed |
+| `<!-- text_scale: N -->` | 1–7 | Title drawn N× larger; 1 is normal size (Kitty's text sizing; ignored elsewhere) |
 | `<!-- font_size: N -->` | -20–20 | Terminal font size for this slide; 1 is your normal size, each step is ±4 pt (Kitty remote control or Ghostty on macOS) |
 | `<!-- fullscreen -->` | or `: false` | Hide the status bar on this slide |
 | `<!-- show_section: V -->` | `true`, `false` | Show the section label above the title |
