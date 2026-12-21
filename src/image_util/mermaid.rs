@@ -129,7 +129,6 @@ fn render(dir: &Path, source: &str, key: u64) -> Result<PathBuf> {
         .arg("-w")
         .arg(WIDTH.to_string())
         .args(["--backgroundColor", "transparent"])
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         // A file, not a pipe: nothing drains a pipe while we wait.
         .stderr(std::fs::File::create(&log)?);
@@ -149,6 +148,9 @@ fn render(dir: &Path, source: &str, key: u64) -> Result<PathBuf> {
 fn run(mut command: Command, timeout: Duration) -> Result<ExitStatus> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // Node puts the terminal on its stdin back to how it found it when it
+    // exits, which would end raw mode under a running talk.
+    command.stdin(Stdio::null());
     let mut child = command.spawn()?;
     let deadline = Instant::now() + timeout;
     loop {

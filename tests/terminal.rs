@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -119,4 +120,35 @@ fn a_failed_editor_is_reported_and_the_slide_gets_its_font_size_back() {
     let back = talk.wait_for("\x1b[?1049h", shown);
     talk.wait_for("set_font_size", back);
     talk.wait_for("false failed (exit status: 1)", back);
+}
+
+#[test]
+fn the_mermaid_renderer_never_gets_the_terminal() {
+    let bin = tempfile::tempdir().unwrap();
+    let (mmdc, log) = (bin.path().join("mmdc"), bin.path().join("log"));
+    let script = format!(
+        "#!/bin/sh\nif [ -t 0 ]; then echo tty; else echo none; fi >>'{}'\n",
+        log.display()
+    );
+    std::fs::write(&mmdc, script).unwrap();
+    std::fs::set_permissions(&mmdc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let deck = "# First\n```mermaid\ngraph TD; A-->B\n```\n";
+    let talk = Talk::start(deck, &[("PATH", &path)]);
+    talk.wait_for("First", 0);
+    // One run asks for the version, one renders.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let runs = loop {
+        let runs = std::fs::read_to_string(&log).unwrap_or_default();
+        if runs.lines().count() >= 2 {
+            break runs;
+        }
+        assert!(Instant::now() < deadline, "mmdc ran: {runs:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!runs.contains("tty"), "{runs}");
 }
