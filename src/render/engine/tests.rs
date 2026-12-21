@@ -426,3 +426,16 @@ fn a_reload_that_fails_says_so_and_keeps_the_deck() {
         "the message is out of date: {good}"
     );
 }
+
+#[test]
+fn the_overview_selection_stays_on_a_deck_that_got_shorter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.md");
+    let mut p = presenter_at("# One\n---\n# Two\n---\n# Three", path.clone());
+    p.mode = Mode::Overview;
+    p.overview_sel = 2;
+    std::fs::write(&path, "# One\n---\n# Two").unwrap();
+    p.reload();
+    let header = screen(&mut p).remove(0);
+    assert!(header.contains("2 / 2"), "{header}");
+}

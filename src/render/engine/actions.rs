@@ -101,6 +101,7 @@ impl Presenter {
         self.slide_time
             .resize(self.slides.len(), std::time::Duration::ZERO);
         let last = self.slides.len() - 1;
+        self.overview_sel = self.overview_sel.min(last);
         match edited {
             Some(i) => {
                 if i.min(last) != self.current {
