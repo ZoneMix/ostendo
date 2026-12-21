@@ -409,6 +409,12 @@ mod tests {
         stream.read_to_string(&mut body).await.unwrap();
         assert!(body.starts_with("HTTP/1.1 200 OK"));
         assert!(body.contains("<title>Ostendo Remote</title>"));
+        // Controls must work while the venue's network leaves a font request
+        // hanging, so nothing from another host may block the page.
+        let blocking = body
+            .lines()
+            .filter(|l| l.contains("rel=\"stylesheet\"") && !l.contains("media=\"print\""));
+        assert_eq!(blocking.count(), 0);
     }
 
     #[tokio::test]
