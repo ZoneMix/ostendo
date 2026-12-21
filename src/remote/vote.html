@@ -55,6 +55,7 @@
 var main = document.getElementById("main");
 var statusEl = document.getElementById("status");
 var ws = null, poll = null, memory = {};
+var shown = null, buttons = [], totalEl = null;
 
 function el(tag, cls, text) {
   var e = document.createElement(tag);
@@ -69,32 +70,43 @@ function myVote(id) {
   try { return localStorage.getItem("ostendo-vote-" + id); } catch (e) { return null; }
 }
 
-function render() {
+// Builds a poll once: every vote in the room sends an update, and replacing a
+// button under someone's finger would lose their tap.
+function build() {
+  shown = poll.id;
   main.textContent = "";
+  main.appendChild(el("h1", "", poll.question));
+  buttons = poll.options.map(function (text, i) {
+    var button = el("button");
+    var fill = button.appendChild(el("i", "fill"));
+    var label = button.appendChild(el("span"));
+    label.appendChild(el("span", "n", String(i + 1)));
+    label.appendChild(document.createTextNode(text));
+    var count = button.appendChild(el("span", "count"));
+    button.onclick = function () { vote(i); };
+    main.appendChild(button);
+    return { button: button, fill: fill, count: count };
+  });
+  totalEl = main.appendChild(el("p", "total"));
+}
+
+function render() {
   if (!poll || !poll.id) {
+    shown = null;
+    main.textContent = "";
     main.appendChild(el("p", "waiting", "Waiting for the next poll…"));
     return;
   }
-  main.appendChild(el("h1", "", poll.question));
-  var mine = myVote(poll.id);
+  if (shown !== poll.id) build();
+  var mine = myVote(poll.id), voted = mine !== null;
   var total = poll.counts.reduce(function (a, b) { return a + b; }, 0);
-  poll.options.forEach(function (text, i) {
-    var button = el("button", "option" + (mine === String(i) ? " chosen" : ""));
-    button.disabled = mine !== null;
-    var fill = el("i", "fill");
-    button.appendChild(fill);
-    var label = el("span");
-    label.appendChild(el("span", "n", String(i + 1)));
-    label.appendChild(document.createTextNode(text));
-    button.appendChild(label);
-    if (mine !== null) {
-      button.appendChild(el("span", "count", String(poll.counts[i])));
-      fill.style.width = total ? (100 * poll.counts[i] / total) + "%" : "0";
-    }
-    button.onclick = function () { vote(i); };
-    main.appendChild(button);
+  buttons.forEach(function (b, i) {
+    b.button.className = "option" + (mine === String(i) ? " chosen" : "");
+    b.button.disabled = voted;
+    b.count.textContent = voted ? String(poll.counts[i]) : "";
+    b.fill.style.width = voted && total ? (100 * poll.counts[i] / total) + "%" : "0";
   });
-  if (mine !== null) main.appendChild(el("p", "total", total + (total === 1 ? " vote" : " votes")));
+  totalEl.textContent = voted ? total + (total === 1 ? " vote" : " votes") : "";
 }
 
 function vote(i) {

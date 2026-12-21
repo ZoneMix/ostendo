@@ -201,6 +201,27 @@ mod tests {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Error as WsError;
 
+    #[test]
+    fn a_tap_survives_votes_that_arrive_during_it() {
+        let failed = super::super::tests::run_page(
+            VOTE_HTML,
+            r#"
+            const update = (counts) => receive(
+                { type: "poll", id: "p1", question: "Q", options: ["a", "b"], counts });
+            update([0, 0]);
+            const pressed = main.children[2];
+            update([5, 0]);
+            check(main.children.includes(pressed), "the pressed button is still on the page");
+            check(!main.textContent.includes("5"), "counts stay hidden until the vote");
+            pressed.onclick();
+            check(sent.length === 1 && sent[0].option === 1, "the tap votes");
+            update([5, 1]);
+            check(main.textContent === "Q1a52b16 votes", "counts show: " + main.textContent);
+            "#,
+        );
+        assert_eq!(failed, "");
+    }
+
     #[tokio::test]
     async fn voters_see_the_poll_and_vote_once_per_poll() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
