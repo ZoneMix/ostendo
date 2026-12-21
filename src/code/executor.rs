@@ -10,6 +10,7 @@
 use crate::presentation::ExecMode;
 use anyhow::{bail, Result};
 use regex::Regex;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -206,12 +207,14 @@ struct Job {
 struct Step {
     program: String,
     args: Vec<String>,
+    env: Option<(&'static str, OsString)>,
 }
 
 fn step(program: impl Into<String>, args: &[&str]) -> Step {
     Step {
         program: program.into(),
         args: args.iter().map(|a| a.to_string()).collect(),
+        env: None,
     }
 }
 
@@ -239,7 +242,15 @@ impl Job {
             Ok(p)
         };
         Ok(match self.lang {
-            "python" => (None, step("python3", &["-u", "-c", code])),
+            "python" => {
+                // A file, not `-c`: multiprocessing workers import the script
+                // again and hang when there is nothing to import. Imports still
+                // resolve from the deck's directory, as they do with `-c`.
+                let src = write("main.py", code.to_string())?;
+                let mut run = step("python3", &["-u", &src]);
+                run.env = self.python_path().map(|path| ("PYTHONPATH", path));
+                (None, run)
+            }
             "bash" => (None, step("bash", &["-c", code])),
             "sh" => (None, step("sh", &["-c", code])),
             "javascript" => (None, step("node", &["-e", code])),
@@ -268,6 +279,14 @@ impl Job {
             }
             other => bail!("unsupported language '{other}'"),
         })
+    }
+
+    /// `None` when the deck's directory has a `:` in its name, which no search
+    /// path can hold; the script then runs without the modules beside it.
+    fn python_path(&self) -> Option<OsString> {
+        let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
+        let dirs = std::env::split_paths(&inherited).filter(|p| !p.as_os_str().is_empty());
+        std::env::join_paths([self.cwd()].into_iter().chain(dirs)).ok()
     }
 
     fn cwd(&self) -> PathBuf {
@@ -318,6 +337,7 @@ impl Job {
         cmd.args(&step.args)
             .current_dir(self.cwd())
             .env("PYTHONUNBUFFERED", "1")
+            .envs(step.env.clone())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -365,6 +385,9 @@ impl Job {
         cmd.cwd(self.cwd());
         cmd.env("TERM", "xterm-256color");
         cmd.env("PYTHONUNBUFFERED", "1");
+        if let Some((key, value)) = &step.env {
+            cmd.env(key, value);
+        }
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -768,6 +791,25 @@ mod tests {
             collect(exec, Duration::from_secs(5)),
             [cwd.display().to_string()]
         );
+    }
+
+    #[test]
+    fn python_runs_worker_processes_and_imports_beside_the_deck() {
+        if !installed("python3") {
+            eprintln!("skipping: python3 not installed");
+            return;
+        }
+        let deck = tempfile::tempdir().unwrap();
+        std::fs::write(deck.path().join("helper.py"), "BASE = 10\n").unwrap();
+        let code = concat!(
+            "from multiprocessing import get_context\n",
+            "from helper import BASE\n",
+            "def add(x): return BASE + x\n",
+            "if __name__ == '__main__':\n",
+            "    with get_context('spawn').Pool(1) as pool: print(pool.map(add, [1, 2]))",
+        );
+        let exec = spawn("python", code, ExecMode::Exec, Some(deck.path()), 80).unwrap();
+        assert_eq!(collect(exec, 2 * TIMEOUT), ["[11, 12]"]);
     }
 
     #[test]
