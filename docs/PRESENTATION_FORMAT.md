@@ -48,7 +48,8 @@ diagram gives up rows when the slide would otherwise need scrolling;
   becomes paragraphs (consecutive lines join into one paragraph).
 - Lists: `-`, `*`, or `+` followed by a space; indent two spaces per level
   (three levels). Ordered items (`1.`, `2)`) keep their numbers, and task
-  items (`- [ ] todo`, `- [x] done`) show a box or a check.
+  items (`- [ ] todo`, `- [x] done`) show a box or a check. An indented line
+  right below an item continues it.
 - Inline: `**bold**`, `*italic*` or `_italic_`, `` `code` ``, `~~strike~~`,
   nestable (`**bold with `code`**`). Underscores inside words (`snake_case`)
   stay literal, and a backslash makes any punctuation literal (`\*`, `\_`, `\[`).

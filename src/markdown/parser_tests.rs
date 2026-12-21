@@ -213,6 +213,19 @@ fn list_depth_follows_the_parent_item_whatever_the_indent_width() {
 }
 
 #[test]
+fn an_indented_line_continues_the_item_above_it() {
+    let s =
+        &parse("# T\n- a\n  more\n  still\n- b\n\n  apart\n- c\ntext\n- d <!-- pause -->\n  e")[0];
+    let texts: Vec<&str> = s.bullets.iter().map(|b| b.text.trim()).collect();
+    assert_eq!(texts, ["a more still", "b", "c", "d"]);
+    assert_eq!(s.paragraphs, ["apart", "text", "e"]);
+    let s = &parse("# T\n<!-- column_layout: [1] -->\n<!-- column: 0 -->\n1. a\n   more")[0];
+    let column = &s.columns.as_ref().unwrap().contents[0];
+    assert_eq!(column.bullets[0].text, "1. a more");
+    assert_eq!(column.items, [ColumnItem::Bullet(0)]);
+}
+
+#[test]
 fn headings_and_rules() {
     let slide = &parse("# T\n## Sub heading\ntext\n### Third\n***\n* * *\n___\n# Second")[0];
     assert_eq!(slide.title, "T");

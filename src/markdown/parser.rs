@@ -568,14 +568,21 @@ enum FenceKind {
     Poll,
 }
 
+/// What the previous line leaves open for a text line to continue.
+#[derive(Clone, Copy, PartialEq)]
+enum Flow {
+    Nothing,
+    Paragraph,
+    ListItem,
+}
+
 struct SlideBuilder<'a> {
     slide: Slide,
     base_dir: Option<&'a Path>,
     templates: &'a HashMap<String, Vec<(String, Option<String>)>>,
     open: Option<OpenBlock>,
     title_found: bool,
-    /// The previous line was paragraph text, so the next text line continues it.
-    paragraph_open: bool,
+    flow: Flow,
     /// Image directives may precede the `![]()` line; kept only once a path is set.
     image: SlideImage,
     /// Column directives may precede `column_layout`; kept only once ratios are set.
@@ -612,7 +619,7 @@ impl<'a> SlideBuilder<'a> {
             templates,
             open: None,
             title_found: false,
-            paragraph_open: false,
+            flow: Flow::Nothing,
             image: SlideImage {
                 path: PathBuf::new(),
                 alt_text: String::new(),
@@ -648,7 +655,7 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn line(&mut self, line: &str) {
-        let continues_paragraph = std::mem::take(&mut self.paragraph_open);
+        let flow = std::mem::replace(&mut self.flow, Flow::Nothing);
         if self.open.is_some() {
             self.continue_open_block(line);
         } else if let Some((fence, info)) = Fence::parse(line) {
@@ -668,12 +675,12 @@ impl<'a> SlideBuilder<'a> {
             self.open = Some(OpenBlock::Math(Vec::new()));
             self.continue_open_block(first);
         } else {
-            self.content_with_comments(line, continues_paragraph);
+            self.content_with_comments(line, flow);
         }
     }
 
     /// Shows what a line holds besides its comments, which act in source order around it.
-    fn content_with_comments(&mut self, line: &str, continues_paragraph: bool) {
+    fn content_with_comments(&mut self, line: &str, flow: Flow) {
         let mut text = String::new();
         let mut after = Vec::new();
         let mut from = 0;
@@ -704,7 +711,7 @@ impl<'a> SlideBuilder<'a> {
             if text.trim_end().ends_with("-->") {
                 self.warn("`-->` without a `<!--` before it shows on the slide".to_string());
             }
-            self.content(text, continues_paragraph);
+            self.content(text, flow);
         }
         for comment in after {
             self.comment(comment);
@@ -918,6 +925,7 @@ impl<'a> SlideBuilder<'a> {
             "column_layout" | "column" | "reset_layout" => {
                 self.flush_quote();
                 self.flush_table();
+                self.flow = Flow::Nothing;
                 self.column_directive(name, v)
             }
             "column_separator" => {
@@ -938,6 +946,7 @@ impl<'a> SlideBuilder<'a> {
                 // A quote or table continues after the pause as a separate one.
                 self.flush_quote();
                 self.flush_table();
+                self.flow = Flow::Nothing;
                 self.sync_column_pauses();
                 self.slide.steps.push(Step::Pause(self.slide.blocks.len()));
                 true
@@ -1046,7 +1055,7 @@ impl<'a> SlideBuilder<'a> {
         self.columns.contents.get_mut(self.column?)
     }
 
-    fn content(&mut self, line: &str, continues_paragraph: bool) {
+    fn content(&mut self, line: &str, flow: Flow) {
         if let Some(caps) = BLOCKQUOTE_RE.captures(line) {
             self.quote.push(caps[1].to_string());
             return;
@@ -1072,8 +1081,8 @@ impl<'a> SlideBuilder<'a> {
                 self.title_found = true;
             } else {
                 // Other headings stand alone: shown without markers, never merged with text.
-                self.text(&format!("**{}**", &caps[2]), false);
-                self.paragraph_open = false;
+                self.text(&format!("**{}**", &caps[2]), Flow::Nothing);
+                self.flow = Flow::Nothing;
             }
         } else if let Some(caps) = IMAGE_RE.captures(line) {
             self.image_line(&caps[1], &caps[2]);
@@ -1090,8 +1099,10 @@ impl<'a> SlideBuilder<'a> {
                 let indent = caps[1].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
                 self.bullet(indent, text);
             }
+        } else if flow == Flow::ListItem && !line.starts_with(char::is_whitespace) {
+            self.text(line.trim(), Flow::Nothing);
         } else {
-            self.text(line.trim(), continues_paragraph);
+            self.text(line.trim(), flow);
         }
     }
 
@@ -1129,6 +1140,7 @@ impl<'a> SlideBuilder<'a> {
         }
         let depth = (self.list_indents.len() - 1).min(2);
         let bullet = Bullet { text, depth };
+        self.flow = Flow::ListItem;
         if let Some(col) = self.column_mut() {
             col.items.push(ColumnItem::Bullet(col.bullets.len()));
             col.bullets.push(bullet);
@@ -1147,8 +1159,20 @@ impl<'a> SlideBuilder<'a> {
         s.bullets.push(bullet);
     }
 
-    fn text(&mut self, text: &str, continues_paragraph: bool) {
+    fn text(&mut self, text: &str, flow: Flow) {
         if text.is_empty() {
+            return;
+        }
+        if flow == Flow::ListItem {
+            let bullets = match self.column_mut() {
+                Some(col) => &mut col.bullets,
+                None => &mut self.slide.bullets,
+            };
+            if let Some(item) = bullets.last_mut() {
+                item.text.push(' ');
+                item.text.push_str(text);
+            }
+            self.flow = flow;
             return;
         }
         if let Some(col) = self.column_mut() {
@@ -1157,7 +1181,7 @@ impl<'a> SlideBuilder<'a> {
             return;
         }
         let s = &mut self.slide;
-        if continues_paragraph {
+        if flow == Flow::Paragraph {
             if let Some(paragraph) = s.paragraphs.last_mut() {
                 paragraph.push(' ');
                 paragraph.push_str(text);
@@ -1173,7 +1197,7 @@ impl<'a> SlideBuilder<'a> {
             s.blocks.push(Block::Paragraph(s.paragraphs.len()));
             s.paragraphs.push(text.to_string());
         }
-        self.paragraph_open = true;
+        self.flow = Flow::Paragraph;
     }
 
     fn table_row(&mut self, line: &str) {
@@ -1231,8 +1255,8 @@ impl<'a> SlideBuilder<'a> {
     fn flush_table(&mut self) {
         if let Some(t) = self.table.take() {
             if !t.has_separator {
-                self.text(&t.source, false);
-                self.paragraph_open = false;
+                self.text(&t.source, Flow::Nothing);
+                self.flow = Flow::Nothing;
                 return;
             }
             let table = Table {
