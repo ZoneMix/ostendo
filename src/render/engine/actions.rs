@@ -149,6 +149,7 @@ impl Presenter {
         if first + 1 < self.slide_time.len() {
             self.slide_time.swap(first, first + 1);
         }
+        self.font.swap(first, first + 1);
         self.reload();
         self.current = current.min(self.slides.len() - 1);
         self.step = self.slides[self.current].steps.len();

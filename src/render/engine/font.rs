@@ -89,6 +89,13 @@ impl FontControl {
         self.request(Some(slide));
     }
 
+    /// Slides `a` and `b` traded places; their adjustments go with them.
+    pub fn swap(&mut self, a: usize, b: usize) {
+        let (from_a, from_b) = (self.user.remove(&a), self.user.remove(&b));
+        self.user.extend(from_a.map(|offset| (b, offset)));
+        self.user.extend(from_b.map(|offset| (a, offset)));
+    }
+
     /// Drops the user adjustment so the slide's directive applies again.
     pub fn reset(&mut self, slide: usize) {
         self.user.remove(&slide);

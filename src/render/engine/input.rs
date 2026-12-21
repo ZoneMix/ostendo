@@ -652,4 +652,17 @@ mod tests {
             assert_ne!(p.font.take_pending(), own, "{typed:?} closed");
         }
     }
+
+    #[test]
+    fn a_font_adjustment_follows_its_slide_when_reordered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.md");
+        let deck = "# A\n---\n# B\n---\n# C\n";
+        std::fs::write(&path, deck).unwrap();
+        let mut p = presenter_at(deck, path);
+        p.font = sizable_font(&p.slides);
+        press(&mut p, "]]oJ");
+        let offsets: Vec<i8> = (0..3).map(|i| p.font.offset(i)).collect();
+        assert_eq!(offsets, [0, 2, 0]);
+    }
 }
