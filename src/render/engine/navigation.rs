@@ -2,6 +2,9 @@
 
 use std::time::Instant;
 
+use crossterm::style::Color;
+
+use crate::markdown::parser::parse_inline_formatting;
 use crate::presentation::Slide;
 use crate::render::animation::{parse_transition, AnimationState};
 
@@ -182,5 +185,16 @@ fn searchable(slide: &Slide) -> String {
                 .map(String::as_str),
         );
     }
-    parts.join("\n").to_lowercase()
+    parts.extend(slide.footer.as_deref());
+    parts.extend(slide.diagram_blocks.iter().map(|d| d.source.as_str()));
+    parts.extend(slide.mermaid_blocks.iter().map(|m| m.source.as_str()));
+    // As written, for link targets, and as shown, without the markup (nor the
+    // padding around inline code).
+    let shown = parts.iter().map(|text| {
+        let spans = parse_inline_formatting(text, Color::Reset, Color::Reset);
+        let line: String = spans.into_iter().map(|s| s.text).collect();
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    });
+    let shown: Vec<String> = shown.collect();
+    format!("{}\n{}", parts.join("\n"), shown.join("\n")).to_lowercase()
 }

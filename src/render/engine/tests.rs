@@ -540,7 +540,7 @@ fn a_regenerated_image_shows_after_a_reload() {
     let deck = format!("# Plot\n![]({})", png.display());
     std::fs::write(&path, &deck).unwrap();
     let mut p = presenter_at(&deck, path);
-    let mut pixel = |p: &mut Presenter| {
+    let pixel = |p: &mut Presenter| {
         p.images.wait();
         p.invalidate();
         let rows = p.compose().rows;

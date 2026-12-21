@@ -667,4 +667,20 @@ mod tests {
         let offsets: Vec<i8> = (0..3).map(|i| p.font.offset(i)).collect();
         assert_eq!(offsets, [0, 2, 0]);
     }
+
+    #[test]
+    fn search_matches_text_as_it_is_shown() {
+        for (slide, query) in [
+            ("some **bold** words", "some bold words"),
+            ("run `cargo test` now", "run cargo test now"),
+            ("see [the docs](https://x.dev/a) first", "the docs first"),
+            ("see [the docs](https://x.dev/a) first", "x.dev/a"),
+            ("```diagram\nClient -> Server\n```", "server"),
+            ("<!-- footer: Acme 2026 -->", "acme"),
+        ] {
+            let mut p = presenter(&format!("# One\n---\n# Two\n{slide}"));
+            press(&mut p, &format!("/{query}\n"));
+            assert_eq!(p.current, 1, "{query:?} in {slide:?}");
+        }
+    }
 }
