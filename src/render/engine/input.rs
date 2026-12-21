@@ -184,7 +184,7 @@ impl Presenter {
     fn handle_event(&mut self, event: Event) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => return self.handle_key(key),
-            Event::Mouse(m) if self.mode == Mode::Normal => match m.kind {
+            Event::Mouse(m) if self.mode == Mode::Normal && !self.blank => match m.kind {
                 MouseEventKind::ScrollDown => self.scroll_by(3),
                 MouseEventKind::ScrollUp => self.scroll_by(-3),
                 _ => {}
@@ -693,5 +693,20 @@ mod tests {
         let after = screen(&mut p);
         assert!(after.last().unwrap().contains("unknown command “nope”"));
         assert_eq!(before[..19], after[..19], "the slide does not move");
+    }
+
+    #[test]
+    fn the_wheel_does_not_scroll_behind_a_blank_screen() {
+        let items: String = (0..60).map(|i| format!("- item {i}\n")).collect();
+        let mut p = presenter(&format!("# Long\n{items}"));
+        p.compose();
+        press(&mut p, "b");
+        p.handle_event(Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(p.scroll, 0);
     }
 }
