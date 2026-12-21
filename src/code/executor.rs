@@ -175,13 +175,14 @@ impl Sink {
         MAX_OUTPUT_BYTES.saturating_sub(self.bytes.load(Ordering::Relaxed))
     }
 
-    /// Records `n` bytes; returns false (once, with a notice) when over budget.
-    fn charge(&self, n: usize) -> bool {
-        let total = self.bytes.fetch_add(n, Ordering::Relaxed) + n;
-        if total <= MAX_OUTPUT_BYTES {
-            return true;
+    /// Sends a line that took `n` bytes; returns false once the budget is
+    /// spent. The line that spends it is still sent, followed by a notice.
+    fn charge(&self, line: String, n: usize) -> bool {
+        if self.bytes.fetch_add(n, Ordering::Relaxed) + n <= MAX_OUTPUT_BYTES {
+            return self.send(line);
         }
         if !self.overflowed.swap(true, Ordering::Relaxed) {
+            self.send(line);
             self.send(format!(
                 "{STDERR_START}[output truncated at {} MB]{STDERR_END}",
                 MAX_OUTPUT_BYTES / (1024 * 1024)
@@ -457,9 +458,6 @@ fn spawn_reader(
             match (&mut reader).take(limit).read_until(b'\n', &mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if !sink.charge(n) {
-                        break;
-                    }
                     let text = String::from_utf8_lossy(&buf);
                     let line = text.trim_end_matches(['\n', '\r']);
                     let line = if stderr {
@@ -467,7 +465,7 @@ fn spawn_reader(
                     } else {
                         line.to_string()
                     };
-                    if !sink.send(line) {
+                    if !sink.charge(line, n) {
                         break;
                     }
                 }
@@ -685,8 +683,12 @@ mod tests {
 
     #[test]
     fn output_cap_kills_endless_writer() {
-        let lines = run("sh", "yes", Duration::from_secs(10));
-        assert!(lines.iter().any(|l| l.contains("output truncated")));
+        for code in ["yes", "yes | tr -d '\\n'"] {
+            let lines = run("sh", code, Duration::from_secs(30));
+            let (notice, output) = lines.split_last().unwrap();
+            assert!(notice.contains("output truncated"), "{code}: {notice}");
+            assert!(output.concat().len() > MAX_OUTPUT_BYTES / 3, "{code}");
+        }
     }
 
     #[test]
