@@ -479,7 +479,7 @@ fn validate(
         1 => "1 slide".to_string(),
         n => format!("{n} slides"),
     };
-    println!("{}: {count}, theme {theme}", file.display());
+    println!("{}: {count}, theme {}", file.display(), printable(theme));
     if issues.is_empty() {
         println!("OK");
         return Ok(());

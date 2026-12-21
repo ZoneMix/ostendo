@@ -208,6 +208,47 @@ fn a_one_row_terminal_shows_a_scrolling_slide_without_panicking() {
     assert_eq!(screen(&mut p).len(), 1);
 }
 
+/// A window can be dragged to any size mid-talk; the deck that shows every
+/// feature must lay out at all of them.
+#[test]
+fn every_feature_composes_at_any_terminal_size() {
+    // Mermaid blocks would start a browser each.
+    let deck = include_str!("../../../presentations/examples/test_presentation.md")
+        .replace("mermaid", "text");
+    let emoji = "⚠\u{fe0f}".repeat(12);
+    let deck = format!(
+        "{deck}\n---\n# {emoji}\n- {emoji}\n\n```chart\n{emoji}: 5\n```\n---\n# {emoji}\n\n```sh\n{emoji}\n```\n\n| {emoji} |\n|---|\n| {emoji} |"
+    );
+    let mut p = presenter(&deck);
+    p.audience_url = Some("http://192.168.1.20:8766".to_string());
+    p.images.wait();
+    for (width, height) in [
+        (1, 1),
+        (2, 3),
+        (3, 40),
+        (5, 9),
+        (9, 2),
+        (17, 6),
+        (34, 24),
+        (61, 4),
+    ] {
+        (p.width, p.height) = (width, height);
+        for slide in 0..p.slides.len() {
+            p.goto_slide(slide);
+            p.step = p.slides[slide].steps.len();
+            for (notes, side) in [(false, false), (true, false), (true, true)] {
+                (p.show_notes, p.notes_side) = (notes, side);
+                p.compose();
+            }
+        }
+        for mode in [Mode::Help, Mode::Overview, Mode::Command, Mode::Search] {
+            p.mode = mode;
+            p.compose();
+        }
+        p.mode = Mode::Normal;
+    }
+}
+
 #[test]
 fn the_remote_learns_what_comes_next() {
     let mut p = presenter("# Build\n- a\n<!-- pause -->\n- b\n---\n# Summary");

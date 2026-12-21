@@ -5,11 +5,13 @@ use std::cell::RefCell;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::code::highlight::Highlighter;
 use crate::presentation::{BlockQuote, Bullet, Callout, CodeBlock, ExecMode, Table, TableAlign};
-use crate::render::text::{ellipsize, wrap_text, LineContentType, StyledLine, StyledSpan};
+use crate::render::text::{
+    ellipsize, split_at_width, wrap_text, LineContentType, StyledLine, StyledSpan,
+};
 
 use crate::theme::colors::interpolate_color;
 
@@ -115,20 +117,22 @@ pub(crate) fn wrap_spans(spans: &[StyledSpan], width: usize) -> Vec<Vec<StyledSp
             continue;
         }
         for piece in pieces {
-            for ch in piece.text.chars() {
-                let cw = ch.width().unwrap_or(0);
-                if used > 0 && used + cw > width {
-                    lines.push(std::mem::take(&mut cur));
-                    used = 0;
-                }
-                match cur.last_mut() {
-                    Some(last) if same_style(last, &piece) => last.text.push(ch),
-                    _ => cur.push(StyledSpan {
-                        text: ch.to_string(),
+            let mut rest = piece.text.as_str();
+            loop {
+                let (head, tail) = split_at_width(rest, width.saturating_sub(used), used == 0);
+                if !head.is_empty() {
+                    used += head.width();
+                    cur.push(StyledSpan {
+                        text: head.to_string(),
                         ..piece.clone()
-                    }),
+                    });
                 }
-                used += cw;
+                rest = tail;
+                if rest.is_empty() {
+                    break;
+                }
+                lines.push(std::mem::take(&mut cur));
+                used = 0;
             }
         }
     }
@@ -435,35 +439,32 @@ pub(crate) fn code_block(
 /// Splits highlighted code into rows of at most `width` columns, preserving
 /// indentation on the first row and never stalling on wide characters.
 fn wrap_code(spans: &[StyledSpan], width: usize) -> Vec<Vec<StyledSpan>> {
-    let mut rows = vec![Vec::new()];
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
     let mut used = 0;
     let mut limit = width;
     for span in spans {
-        let mut buf = String::new();
-        for ch in span.text.chars() {
-            let cw = ch.width().unwrap_or(0);
-            if used > 0 && used + cw > limit {
-                if !buf.is_empty() {
-                    rows.last_mut().unwrap().push(StyledSpan {
-                        text: std::mem::take(&mut buf),
-                        ..span.clone()
-                    });
-                }
-                rows.push(Vec::new());
-                used = 0;
-                // Continuation rows carry a two-column marker.
-                limit = width.saturating_sub(2).max(1);
+        let mut rest = span.text.as_str();
+        loop {
+            let (head, tail) = split_at_width(rest, limit.saturating_sub(used), used == 0);
+            if !head.is_empty() {
+                used += head.width();
+                row.push(StyledSpan {
+                    text: head.to_string(),
+                    ..span.clone()
+                });
             }
-            buf.push(ch);
-            used += cw;
-        }
-        if !buf.is_empty() {
-            rows.last_mut().unwrap().push(StyledSpan {
-                text: buf,
-                ..span.clone()
-            });
+            rest = tail;
+            if rest.is_empty() {
+                break;
+            }
+            rows.push(std::mem::take(&mut row));
+            used = 0;
+            // Continuation rows carry a two-column marker.
+            limit = width.saturating_sub(2).max(1);
         }
     }
+    rows.push(row);
     rows
 }
 
