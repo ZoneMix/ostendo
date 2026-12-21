@@ -1,6 +1,7 @@
 //! Terminal setup and guaranteed restoration, including after a panic.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
 use crossterm::style::Color;
@@ -14,6 +15,9 @@ const MOUSE_OFF: &str = "\x1b[?1000l\x1b[?1006l";
 /// Extra bytes to write on exit, e.g. the escape restoring the font size.
 static EXIT_EXTRA: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
+/// Set by a signal asking the process to stop.
+static STOP: AtomicBool = AtomicBool::new(false);
+
 /// Restores the terminal when dropped.
 pub(crate) struct TerminalGuard;
 
@@ -26,10 +30,32 @@ impl TerminalGuard {
                 restore();
                 previous(info);
             }));
+            #[cfg(unix)]
+            catch_stop_signals();
         });
         take_over()?;
         Ok(Self)
     }
+}
+
+/// Turns `kill`, a closed window, and a Ctrl+C sent from outside into a normal
+/// quit, which restores the terminal and saves the state.
+#[cfg(unix)]
+fn catch_stop_signals() {
+    extern "C" fn stop(_: libc::c_int) {
+        STOP.store(true, Ordering::Relaxed);
+    }
+    let handler = stop as extern "C" fn(libc::c_int);
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: the handler only stores to an atomic, which is
+        // async-signal-safe.
+        unsafe { libc::signal(signal, handler as libc::sighandler_t) };
+    }
+}
+
+/// Whether a signal asked the talk to end.
+pub(crate) fn stop_requested() -> bool {
+    STOP.load(Ordering::Relaxed)
 }
 
 fn take_over() -> io::Result<()> {

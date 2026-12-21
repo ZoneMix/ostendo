@@ -33,6 +33,9 @@ impl Presenter {
                     }
                 }
             }
+            if super::terminal::stop_requested() {
+                return Ok(());
+            }
             self.tick();
         }
     }

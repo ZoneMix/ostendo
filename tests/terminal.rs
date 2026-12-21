@@ -1,0 +1,110 @@
+//! What the terminal is left with when the talk stops or hands over, checked
+//! on a real pseudo-terminal.
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+
+struct Talk {
+    dir: tempfile::TempDir,
+    child: Box<dyn Child + Send + Sync>,
+    keys: Box<dyn Write + Send>,
+    output: Arc<Mutex<Vec<u8>>>,
+    _master: Box<dyn MasterPty + Send>,
+}
+
+impl Talk {
+    /// Presents `deck` in a terminal that looks like Kitty.
+    fn start(deck: &str, env: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.md");
+        std::fs::write(&path, deck).unwrap();
+        let size = PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pty = native_pty_system().openpty(size).unwrap();
+        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_ostendo"));
+        cmd.arg(&path);
+        cmd.env("KITTY_WINDOW_ID", "1");
+        cmd.env_remove("TMUX");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        let child = pty.slave.spawn_command(cmd).unwrap();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut reader = pty.master.try_clone_reader().unwrap();
+        let seen = Arc::clone(&output);
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                seen.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        Self {
+            dir,
+            child,
+            keys: pty.master.take_writer().unwrap(),
+            output,
+            _master: pty.master,
+        }
+    }
+
+    /// Waits until `needle` is written after byte `from`; returns the offset
+    /// past it.
+    fn wait_for(&self, needle: &str, from: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let output = self.output.lock().unwrap().clone();
+            let found = output[from..]
+                .windows(needle.len())
+                .position(|w| w == needle.as_bytes());
+            if let Some(at) = found {
+                return from + at + needle.len();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {needle:?} in {:?}",
+                String::from_utf8_lossy(&output[from..])
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.keys.write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn state_file(&self) -> PathBuf {
+        self.dir.path().join(".ostendo-state.deck.json")
+    }
+}
+
+impl Drop for Talk {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+#[test]
+fn a_terminated_talk_restores_the_terminal_and_keeps_its_place() {
+    let mut talk = Talk::start("# First\n---\n# Second\n", &[]);
+    talk.wait_for("First", 0);
+    talk.press("l");
+    let shown = talk.wait_for("Second", 0);
+    let pid = talk.child.process_id().unwrap();
+    // SAFETY: signals the child started above, which has not been waited for.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    talk.child.wait().unwrap();
+    for restored in ["\x1b[?1000l", "\x1b[?25h", "\x1b[?1049l"] {
+        talk.wait_for(restored, shown);
+    }
+    let state = std::fs::read_to_string(talk.state_file()).unwrap();
+    assert!(state.contains("\"current_slide\": 1"), "{state}");
+}
