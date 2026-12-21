@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crossterm::style::Color;
 use image::RgbaImage;
@@ -89,6 +89,8 @@ pub(crate) struct ImageStore {
     /// Sizes read from file headers, so an image still decoding keeps its cells.
     dims: HashMap<PathBuf, (u32, u32)>,
     decoding: HashSet<PathBuf>,
+    /// When each file was last changed as of its latest decode.
+    modified: HashMap<PathBuf, Option<SystemTime>>,
     gifs: HashMap<PathBuf, Arc<Vec<GifFrame>>>,
     gif_frame: usize,
     gif_advanced: Instant,
@@ -149,6 +151,7 @@ impl ImageStore {
             loaded: HashMap::new(),
             dims: HashMap::new(),
             decoding: HashSet::new(),
+            modified: HashMap::new(),
             gifs: HashMap::new(),
             gif_frame: 0,
             gif_advanced: Instant::now(),
@@ -173,7 +176,8 @@ impl ImageStore {
     }
 
     /// Decodes every image and renders every diagram the deck references, in
-    /// the background.
+    /// the background. Images decoded before are skipped unless their file
+    /// has changed.
     pub fn preload(&mut self, slides: &[Slide]) {
         for block in slides.iter().flat_map(|s| &s.mermaid_blocks) {
             self.request_mermaid(&block.source);
@@ -189,9 +193,13 @@ impl ImageStore {
             .collect();
         let mut todo = Vec::new();
         for path in paths {
-            if self.loaded.contains_key(&path) || !self.decoding.insert(path.clone()) {
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let current =
+                self.loaded.contains_key(&path) && self.modified.get(&path) == Some(&modified);
+            if current || !self.decoding.insert(path.clone()) {
                 continue;
             }
+            self.modified.insert(path.clone(), modified);
             if let Ok(dims) = image::image_dimensions(&path) {
                 self.dims.insert(path.clone(), dims);
             }
@@ -258,11 +266,14 @@ impl ImageStore {
                 frames,
             } => {
                 self.decoding.remove(&path);
-                if let Some(frames) = frames.filter(|f| f.len() > 1) {
-                    self.gifs.insert(path.clone(), Arc::new(frames));
-                }
-                if let Some(still) = still {
-                    self.loaded.insert(path, Arc::new(still));
+                // A file that no longer decodes keeps its last good picture.
+                let Some(still) = still else { return true };
+                match frames.filter(|f| f.len() > 1) {
+                    Some(frames) => self.gifs.insert(path.clone(), Arc::new(frames)),
+                    None => self.gifs.remove(&path),
+                };
+                if self.loaded.insert(path, Arc::new(still)).is_some() {
+                    self.clear();
                 }
             }
             Done::Encoded { key, epoch, image } => {
@@ -573,7 +584,7 @@ impl ImageStore {
         }
     }
 
-    /// Drops every rendered image (colors or cell size changed).
+    /// Drops every rendered image (a file or the cell size changed).
     pub fn clear(&mut self) {
         for id in self.kitty_ids.drain() {
             self.outbox

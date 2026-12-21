@@ -522,3 +522,34 @@ fn a_recording_contains_the_kitty_images_it_places() {
     let sent = text.find("a=t,").expect("the image data is recorded");
     assert!(sent < text.find("a=p,").expect("the image is placed"));
 }
+
+#[test]
+fn a_regenerated_image_shows_after_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, png) = (dir.path().join("deck.md"), dir.path().join("plot.png"));
+    let draw = |rgb: [u8; 3], age: u64| {
+        let [r, g, b] = rgb;
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([r, g, b, 255]))
+            .save(&png)
+            .unwrap();
+        let time = std::time::SystemTime::now() - Duration::from_secs(age);
+        let file = std::fs::File::options().write(true).open(&png).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    draw([200, 0, 0], 60);
+    let deck = format!("# Plot\n![]({})", png.display());
+    std::fs::write(&path, &deck).unwrap();
+    let mut p = presenter_at(&deck, path);
+    let mut pixel = |p: &mut Presenter| {
+        p.images.wait();
+        p.invalidate();
+        let rows = p.compose().rows;
+        let spans = rows.iter().flat_map(|r| &r.line.spans);
+        spans.filter(|s| s.text == "▀").find_map(|s| s.fg)
+    };
+    let rgb = |r, g, b| Some(Color::Rgb { r, g, b });
+    assert_eq!(pixel(&mut p), rgb(200, 0, 0));
+    draw([0, 0, 200], 30);
+    p.reload();
+    assert_eq!(pixel(&mut p), rgb(0, 0, 200));
+}
