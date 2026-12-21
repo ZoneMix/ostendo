@@ -172,8 +172,12 @@ impl ImageStore {
         self.protocol
     }
 
-    /// Decodes every image the deck references, in the background.
+    /// Decodes every image and renders every diagram the deck references, in
+    /// the background.
     pub fn preload(&mut self, slides: &[Slide]) {
+        for block in slides.iter().flat_map(|s| &s.mermaid_blocks) {
+            self.request_mermaid(&block.source);
+        }
         let column_images = slides
             .iter()
             .flat_map(|s| s.columns.iter().flat_map(|c| &c.contents))
@@ -400,17 +404,13 @@ impl ImageStore {
         colors: (Color, Color),
         window: &WindowSize,
     ) -> Result<Rendered, String> {
-        let hash = {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            source.hash(&mut h);
-            h.finish()
-        };
+        let hash = self.request_mermaid(source);
         let path = match self.diagrams.get(&hash) {
             Some(Ok(path)) => path.clone(),
             Some(Err(reason)) => return Err(reason.clone()),
             None => {
-                if self.diagrams_rendering.insert(hash) {
-                    self.start_mermaid(source, hash);
+                if let Some(renderer) = &self.mermaid {
+                    renderer.prioritize(hash);
                 }
                 return Err("rendering…".to_string());
             }
@@ -429,26 +429,33 @@ impl ImageStore {
         Ok(self.render(&pixels, &img, 0, cols, rows, self.protocol, colors, window))
     }
 
-    fn start_mermaid(&mut self, source: &str, hash: u64) {
+    /// Starts rendering a diagram not seen before; returns its key in `diagrams`.
+    fn request_mermaid(&mut self, source: &str) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut hasher);
+        let hash = hasher.finish();
+        if self.diagrams.contains_key(&hash) || self.diagrams_rendering.contains(&hash) {
+            return hash;
+        }
         let renderer = match &self.mermaid {
             Some(renderer) => renderer,
             None => match MermaidRenderer::new() {
                 Ok(renderer) => self.mermaid.insert(renderer),
                 Err(e) => {
-                    self.diagrams_rendering.remove(&hash);
                     self.diagrams.insert(hash, Err(format!("{e:#}")));
-                    return;
+                    return hash;
                 }
             },
         };
-        let job = renderer.job(source, hash);
+        self.diagrams_rendering.insert(hash);
         let done = self.done_tx.clone();
-        std::thread::spawn(move || {
-            let result = job()
+        renderer.submit(source, hash, move |rendered| {
+            let result = rendered
                 .and_then(|path| Ok((path.clone(), crate::image_util::load_image(&path)?)))
                 .map_err(|e| format!("{e:#}"));
             let _ = done.send(Done::Mermaid { hash, result });
         });
+        hash
     }
 
     #[allow(clippy::too_many_arguments)]
