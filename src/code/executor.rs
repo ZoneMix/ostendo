@@ -80,6 +80,22 @@ static LITERALS: LazyLock<Regex> = LazyLock::new(|| {
 static GO_ITEM_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(func|type|const)\s|^var\s+\w[^=;\n]*(\n|$)").unwrap());
 
+/// The process group of the running program; 0 for none. The presenter runs one
+/// at a time.
+#[cfg(unix)]
+static RUNNING_GROUP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Kills the running program from a signal handler that is about to end the
+/// process: only async-signal-safe calls.
+#[cfg(unix)]
+pub(crate) fn kill_running() {
+    let group = RUNNING_GROUP.load(Ordering::Relaxed);
+    if group > 0 {
+        // SAFETY: plain syscall; a stale group id only yields ESRCH.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+}
+
 /// A running (or finished) code execution.
 pub struct Execution {
     rx: Receiver<Option<String>>,
@@ -341,6 +357,10 @@ impl Job {
         } else {
             self.spawn_piped(step)?
         };
+        #[cfg(unix)]
+        if let Some(pid) = proc.pid().and_then(|p| i32::try_from(p).ok()) {
+            RUNNING_GROUP.store(pid, Ordering::Relaxed);
+        }
         let mut timed_out = false;
         let result = loop {
             if let Some(success) = proc.try_wait()? {
@@ -358,6 +378,8 @@ impl Job {
         };
         // Background children may still hold the pipes open.
         proc.kill();
+        #[cfg(unix)]
+        RUNNING_GROUP.store(0, Ordering::Relaxed);
         if !self.cancel.load(Ordering::Relaxed) {
             proc.join_readers();
         }

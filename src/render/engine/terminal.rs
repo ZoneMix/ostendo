@@ -45,13 +45,25 @@ impl TerminalGuard {
 }
 
 /// Turns `kill` and a Ctrl+C sent from outside into a normal quit, which
-/// restores the terminal and saves the state. SIGHUP keeps ending the process:
-/// with the window gone, waiting for a key never returns.
+/// restores the terminal and saves the state. SIGHUP keeps ending the process,
+/// as waiting for a key never returns with the window gone, but takes the
+/// running program along.
 #[cfg(unix)]
 fn catch_stop_signals() {
     extern "C" fn stop(signal: libc::c_int) {
         STOP.store(signal, Ordering::Relaxed);
     }
+    extern "C" fn hang_up(signal: libc::c_int) {
+        crate::code::executor::kill_running();
+        // SAFETY: both calls are async-signal-safe.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+    }
+    let handler = hang_up as extern "C" fn(libc::c_int);
+    // SAFETY: the handler makes only async-signal-safe calls.
+    unsafe { libc::signal(libc::SIGHUP, handler as libc::sighandler_t) };
     let handler = stop as extern "C" fn(libc::c_int);
     for signal in [libc::SIGTERM, libc::SIGINT] {
         // SAFETY: the handler only stores to an atomic, which is

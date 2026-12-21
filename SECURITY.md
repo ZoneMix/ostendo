@@ -25,8 +25,8 @@ Limits on every run:
 - The program gets its own process group (`setsid`); on timeout, on leaving the
   slide, or on quit, the whole group is killed, including background children.
   A child that moves to a group of its own (`setsid`, or `set -m` in a shell)
-  escapes this, and if Ostendo itself is killed by a signal, as when its
-  terminal window closes, nothing stops the program.
+  escapes this. Closing the terminal window kills the group too; only a
+  `kill -9` of Ostendo itself leaves the program running.
 - Output is displayed through an SGR-only filter: colors survive, but cursor
   movement, OSC, and other escape sequences are dropped, so program output
   cannot rewrite the screen or talk to your terminal.

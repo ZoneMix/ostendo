@@ -116,6 +116,35 @@ fn a_terminated_talk_restores_the_terminal_and_keeps_its_place() {
 }
 
 #[test]
+fn closing_the_window_kills_the_running_program() {
+    let deck = "# First\n```bash +exec\necho $$ > pid.tmp; mv pid.tmp pid; sleep 300\n```\n";
+    let mut talk = Talk::start(deck, &[]);
+    talk.wait_for("First", 0);
+    talk.press("\x05");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let program: libc::pid_t = loop {
+        if let Ok(pid) = std::fs::read_to_string(talk.dir.path().join("pid")) {
+            break pid.trim().parse().unwrap();
+        }
+        assert!(Instant::now() < deadline, "the program did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let pid = talk.child.process_id().unwrap();
+    // SAFETY: signals the child started above, which has not been waited for.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) };
+    talk.child.wait().unwrap();
+    // SAFETY: signal 0 only asks whether the process exists.
+    while unsafe { libc::kill(program, 0) } == 0 {
+        if Instant::now() > deadline {
+            // SAFETY: the program this test started.
+            unsafe { libc::kill(program, libc::SIGKILL) };
+            panic!("the program is still running");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn a_failed_editor_is_reported_and_the_slide_gets_its_font_size_back() {
     let deck = "# First\n<!-- font_size: 4 -->\n";
     // An empty VISUAL counts as unset.
