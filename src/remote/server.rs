@@ -39,6 +39,10 @@ pub(super) const PRE_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MAX_COMMAND_BYTES: usize = 4096;
 
+/// Cookies count toward this: a browser sends those of every site on the
+/// host, and on `localhost` that is each web app the presenter works on.
+const MAX_HEAD_BYTES: usize = 32 * 1024;
+
 /// Bind `127.0.0.1:port` and serve remote control on a background thread,
 /// sending what clients ask for to `commands`.
 ///
@@ -150,12 +154,24 @@ async fn accept(stream: TcpStream, token: Option<String>) -> Option<WebSocketStr
     .ok()
 }
 
-/// The start of the request, for routing only: the peeked bytes stay in the
+/// The request's headers, for routing only: the peeked bytes stay in the
 /// socket for tungstenite, which parses the full request and enforces auth.
+/// They may arrive in pieces; callers bound the wait by `PRE_AUTH_TIMEOUT`.
 pub(super) async fn peek_head(stream: &TcpStream) -> String {
-    let mut buf = [0u8; 4096];
-    let n = stream.peek(&mut buf).await.unwrap_or(0);
-    String::from_utf8_lossy(&buf[..n]).into_owned()
+    let mut buf = vec![0u8; MAX_HEAD_BYTES];
+    let mut seen = 0;
+    loop {
+        let n = stream.peek(&mut buf).await.unwrap_or(0);
+        let complete = buf[..n].windows(4).any(|w| w == b"\r\n\r\n");
+        if complete || n == 0 || n == buf.len() {
+            return String::from_utf8_lossy(&buf[..n]).into_owned();
+        }
+        if n == seen {
+            // A peek returns at once while any byte is waiting.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        seen = n;
+    }
 }
 
 pub(super) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
@@ -168,7 +184,7 @@ pub(super) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 pub(super) async fn serve_page(mut stream: TcpStream, html: &str, csp: &str) {
     // Drain the request first: closing a socket with unread input sends a
     // reset, which can discard the response before the browser reads it.
-    let mut request = [0u8; 4096];
+    let mut request = vec![0u8; MAX_HEAD_BYTES];
     let _ = stream.read(&mut request).await;
     let response = format!(
         "HTTP/1.1 200 OK\r\n\
@@ -410,6 +426,32 @@ mod tests {
         let message = tokio::time::timeout(limit, second.next()).await;
         let message = message.expect("the page stays on Connecting...");
         assert_eq!(message.unwrap().unwrap().to_text().unwrap(), "state");
+    }
+
+    #[tokio::test]
+    async fn requests_may_be_large_or_arrive_in_pieces() {
+        let (port, _commands) = serve(None);
+        let cookie = "c".repeat(12_000);
+        let upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\n\
+                       Sec-WebSocket-Version: 13\r\n\
+                       Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        for (headers, expected) in [("", "HTTP/1.1 200 OK"), (upgrade, "HTTP/1.1 101 ")] {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let request = format!("Host: localhost\r\nCookie: a={cookie}\r\n{headers}\r\n");
+            stream.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // The old server had answered by now, so this could fail.
+            let _ = stream.write_all(request.as_bytes()).await;
+            let mut start = [0u8; 15];
+            stream.read_exact(&mut start).await.unwrap();
+            let start = String::from_utf8_lossy(&start).into_owned();
+            assert!(start.starts_with(expected.trim_end()), "{start}");
+            if headers.is_empty() {
+                let mut page = String::new();
+                stream.read_to_string(&mut page).await.unwrap();
+                assert!(page.ends_with("</html>"));
+            }
+        }
     }
 
     #[tokio::test]
