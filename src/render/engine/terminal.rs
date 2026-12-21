@@ -26,7 +26,13 @@ impl TerminalGuard {
         static HOOK: Once = Once::new();
         HOOK.call_once(|| {
             let previous = std::panic::take_hook();
+            let presenter = std::thread::current().id();
             std::panic::set_hook(Box::new(move |info| {
+                // The talk goes on without a background thread that failed;
+                // even a message would land on the slide.
+                if std::thread::current().id() != presenter {
+                    return;
+                }
                 restore();
                 previous(info);
             }));

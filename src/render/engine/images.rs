@@ -121,7 +121,7 @@ impl ImageStore {
             std::thread::spawn(move || {
                 for job in jobs {
                     let current = job.epoch == epoch.load(Ordering::Relaxed);
-                    let image = current.then(|| {
+                    let encode = || {
                         let (text, bg) = job.colors;
                         let (k, w) = (&job.key, &job.window);
                         render_slide_image(
@@ -134,6 +134,12 @@ impl ImageStore {
                             bg,
                             w,
                         )
+                    };
+                    // The Sixel encoder panics on some images (one column
+                    // wide, say); the others still need this thread.
+                    let image = current.then(|| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(encode))
+                            .unwrap_or(RenderedImage::Lines(Vec::new()))
                     });
                     let done = Done::Encoded {
                         key: job.key,

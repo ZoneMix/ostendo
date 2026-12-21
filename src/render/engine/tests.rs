@@ -553,3 +553,34 @@ fn a_regenerated_image_shows_after_a_reload() {
     p.reload();
     assert_eq!(pixel(&mut p), rgb(0, 0, 200));
 }
+
+#[test]
+fn an_image_the_encoder_cannot_handle_does_not_stop_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = |name: &str, width, height| {
+        let png = dir.path().join(name);
+        image::RgbaImage::from_pixel(width, height, image::Rgba([200, 40, 40, 255]))
+            .save(&png)
+            .unwrap();
+        png.display().to_string()
+    };
+    let (thin, fine) = (image("thin.png", 1, 3000), image("fine.png", 64, 32));
+    let mut p = presenter(&format!("# Thin\n![]({thin})\n---\n# Fine\n![]({fine})"));
+    p.images = images::ImageStore::new(ImageProtocol::Sixel, &p.slides);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut settle = |p: &mut Presenter| {
+        while p.images.busy() && Instant::now() < deadline {
+            p.images.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        p.invalidate();
+        p.compose()
+    };
+    settle(&mut p);
+    settle(&mut p);
+    p.goto_slide(1);
+    settle(&mut p);
+    let shown = settle(&mut p).images;
+    let drawn = |i: &display::PlacedImage| matches!(&i.kind, display::ImageKind::Inline { data, .. } if !data.is_empty());
+    assert!(shown.iter().any(drawn));
+}
