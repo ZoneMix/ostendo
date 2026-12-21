@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,11 @@ impl Talk {
     }
 }
 
+fn write_script(path: &Path, body: &str) {
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 impl Drop for Talk {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -123,15 +128,31 @@ fn a_failed_editor_is_reported_and_the_slide_gets_its_font_size_back() {
 }
 
 #[test]
+fn ctrl_c_in_the_editor_does_not_end_the_talk() {
+    let bin = tempfile::tempdir().unwrap();
+    let editor = bin.path().join("editor");
+    // The terminal sends Ctrl+C to the whole foreground process group.
+    write_script(&editor, "trap '' INT; kill -INT 0");
+    let editor = editor.display().to_string();
+    let deck = "# First\n---\n# Second\n";
+    let mut talk = Talk::start(deck, &[("VISUAL", &editor)]);
+    let shown = talk.wait_for("First", 0);
+    talk.press("e");
+    let back = talk.wait_for("\x1b[?1049h", shown);
+    talk.wait_for("First", back);
+    talk.press("l");
+    talk.wait_for("Second", back);
+}
+
+#[test]
 fn the_mermaid_renderer_never_gets_the_terminal() {
     let bin = tempfile::tempdir().unwrap();
     let (mmdc, log) = (bin.path().join("mmdc"), bin.path().join("log"));
     let script = format!(
-        "#!/bin/sh\nif [ -t 0 ]; then echo tty; else echo none; fi >>'{}'\n",
+        "if [ -t 0 ]; then echo tty; else echo none; fi >>'{}'",
         log.display()
     );
-    std::fs::write(&mmdc, script).unwrap();
-    std::fs::set_permissions(&mmdc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&mmdc, &script);
     let path = format!(
         "{}:{}",
         bin.path().display(),

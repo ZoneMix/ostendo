@@ -1,7 +1,7 @@
 //! Terminal setup and guaranteed restoration, including after a panic.
 
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, Once};
 
 use crossterm::style::Color;
@@ -15,8 +15,8 @@ const MOUSE_OFF: &str = "\x1b[?1000l\x1b[?1006l";
 /// Extra bytes to write on exit, e.g. the escape restoring the font size.
 static EXIT_EXTRA: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-/// Set by a signal asking the process to stop.
-static STOP: AtomicBool = AtomicBool::new(false);
+/// The signal that asked the process to stop; 0 for none.
+static STOP: AtomicI32 = AtomicI32::new(0);
 
 /// Restores the terminal when dropped.
 pub(crate) struct TerminalGuard;
@@ -49,8 +49,8 @@ impl TerminalGuard {
 /// with the window gone, waiting for a key never returns.
 #[cfg(unix)]
 fn catch_stop_signals() {
-    extern "C" fn stop(_: libc::c_int) {
-        STOP.store(true, Ordering::Relaxed);
+    extern "C" fn stop(signal: libc::c_int) {
+        STOP.store(signal, Ordering::Relaxed);
     }
     let handler = stop as extern "C" fn(libc::c_int);
     for signal in [libc::SIGTERM, libc::SIGINT] {
@@ -62,7 +62,7 @@ fn catch_stop_signals() {
 
 /// Whether a signal asked the talk to end.
 pub(crate) fn stop_requested() -> bool {
-    STOP.load(Ordering::Relaxed)
+    STOP.load(Ordering::Relaxed) != 0
 }
 
 fn take_over() -> io::Result<()> {
@@ -78,6 +78,10 @@ fn take_over() -> io::Result<()> {
 pub(crate) fn hand_over<T>(run: impl FnOnce() -> T) -> T {
     restore();
     let result = run();
+    // Ctrl+C in the other program reaches this process too, but was not meant
+    // for the talk.
+    #[cfg(unix)]
+    let _ = STOP.compare_exchange(libc::SIGINT, 0, Ordering::Relaxed, Ordering::Relaxed);
     let _ = take_over();
     result
 }
