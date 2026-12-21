@@ -51,6 +51,9 @@ fn two_tone(line: StyledLine, fill: usize, fill_bg: Color, bg: Color) -> StyledL
     out
 }
 
+/// A help section: its name, and what each of its keys does.
+type Section = (&'static str, Vec<(&'static str, &'static str)>);
+
 /// How long a notice replaces the deck title in the status bar.
 const NOTICE_TIME: std::time::Duration = std::time::Duration::from_millis(2500);
 
@@ -223,7 +226,7 @@ impl Presenter {
         } else {
             None
         };
-        let sections: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        let sections: Vec<Section> = vec![
             (
                 "Navigate",
                 vec![
@@ -270,8 +273,9 @@ impl Presenter {
                 ],
             ),
         ];
-        let key_w = 15;
-        let list = |sections: &[(&str, Vec<(&str, &str)>)]| {
+        let list = |sections: &[Section], room: usize| {
+            let keys = sections.iter().flat_map(|(_, keys)| keys);
+            let key_w = keys.map(|(k, _)| k.width()).max().unwrap_or(0) + 2;
             let mut body: Vec<StyledLine> = Vec::new();
             for (name, keys) in sections {
                 if !body.is_empty() {
@@ -283,12 +287,13 @@ impl Presenter {
                 ));
                 let extra = if *name == "Look" { font } else { None };
                 for (k, what) in keys.iter().copied().chain(extra) {
+                    let what = ellipsize(what, room.saturating_sub(key_w + 2));
                     body.push(padded(
                         vec![
                             StyledSpan::new(&format!("  {k:<key_w$}"))
                                 .with_fg(pal.text)
                                 .bold(),
-                            StyledSpan::new(what).with_fg(pal.muted),
+                            StyledSpan::new(&what).with_fg(pal.muted),
                         ],
                         0,
                     ));
@@ -297,11 +302,15 @@ impl Presenter {
             body
         };
         let widest = |lines: &[StyledLine]| lines.iter().map(StyledLine::width).max().unwrap_or(0);
-        let mut body = list(&sections);
-        // Too tall for the screen: the first two sections beside the rest.
-        let (left, right) = (list(&sections[..2]), list(&sections[2..]));
-        let left_w = widest(&left) + 4;
-        if body.len() + 6 > height && left_w + widest(&right) + 8 <= width {
+        // What the card's frame leaves for text.
+        let room = width.saturating_sub(8);
+        let mut body = list(&sections, room);
+        // Too tall for the screen: the first two sections beside the rest, cut
+        // to fit, so that no key is missing.
+        if body.len() + 6 > height && width >= 60 {
+            let right = list(&sections[2..], room / 2);
+            let left = list(&sections[..2], room.saturating_sub(widest(&right) + 4));
+            let left_w = widest(&left) + 4;
             body = (0..left.len().max(right.len()))
                 .map(|i| {
                     let mut row = padded(

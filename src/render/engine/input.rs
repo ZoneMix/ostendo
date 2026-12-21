@@ -709,4 +709,21 @@ mod tests {
         }));
         assert_eq!(p.scroll, 0);
     }
+
+    #[test]
+    fn help_lists_every_command_on_common_terminal_sizes() {
+        for (width, height) in [(80, 24), (100, 30), (120, 40)] {
+            let mut p = presenter("# One");
+            (p.width, p.height) = (width, height);
+            press(&mut p, "?");
+            let rows = screen(&mut p);
+            for key in ["J K", "Ctrl+E", "> <", ":theme <slug>", "q  Ctrl+C"] {
+                assert!(
+                    rows.iter().any(|r| r.contains(key)),
+                    "{key} at {width}x{height}:\n{}",
+                    rows.join("\n")
+                );
+            }
+        }
+    }
 }
