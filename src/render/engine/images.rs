@@ -518,7 +518,10 @@ impl ImageStore {
                 cols,
                 rows,
             } => Rendered::Cells {
-                kind: ImageKind::Inline(Rc::from(escape_data)),
+                kind: ImageKind::Inline {
+                    data: Rc::from(escape_data),
+                    cols: cols as u16,
+                },
                 cols,
                 rows,
             },
@@ -591,7 +594,10 @@ impl ImageStore {
 fn blank(dims: (u32, u32), cols: usize, rows: usize, window: &WindowSize) -> Rendered {
     let (_, _, cols, rows) = crate::image_util::fit_cells(dims, window, cols, rows);
     Rendered::Cells {
-        kind: ImageKind::Inline(Rc::from("")),
+        kind: ImageKind::Inline {
+            data: Rc::from(""),
+            cols: cols as u16,
+        },
         cols,
         rows,
     }

@@ -37,7 +37,7 @@ pub(crate) enum ImageKind {
     /// Already transmitted to Kitty; placed by id.
     Kitty { id: u32, cols: u16 },
     /// iTerm2 / Sixel escape data drawn into the text layer.
-    Inline(Rc<str>),
+    Inline { data: Rc<str>, cols: u16 },
 }
 
 pub(crate) struct Screen {
@@ -50,8 +50,32 @@ pub(crate) struct Screen {
 pub(crate) struct Display {
     rows: Vec<u64>,
     kitty: Vec<(u32, u16, u16)>,
-    inline: Vec<u64>,
+    inline: Vec<PlacedImage>,
     width: u16,
+}
+
+impl PlacedImage {
+    /// Whether drawing `self` leaves nothing of `old` visible.
+    fn covers(&self, old: &PlacedImage) -> bool {
+        match (&self.kind, &old.kind) {
+            (ImageKind::Inline { data, cols }, ImageKind::Inline { cols: old_cols, .. }) => {
+                !data.is_empty()
+                    && (self.row, self.col, self.rows, *cols)
+                        == (old.row, old.col, old.rows, *old_cols)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `self` is `old`, already on screen.
+    fn is(&self, old: &PlacedImage) -> bool {
+        match (&self.kind, &old.kind) {
+            (ImageKind::Inline { data, .. }, ImageKind::Inline { data: shown, .. }) => {
+                Rc::ptr_eq(data, shown) && (self.row, self.col) == (old.row, old.col)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Display {
@@ -73,6 +97,17 @@ impl Display {
             self.width = width;
             self.rows.resize(screen.rows.len(), 0);
             // A zero hash never matches an encoded row, so every row is written.
+        }
+        // Inline images stay on screen until their cells are written again.
+        for gone in &self.inline {
+            if !screen.images.iter().any(|i| i.is(gone) || i.covers(gone)) {
+                let span = usize::from(gone.row)..usize::from(gone.row + gone.rows);
+                self.rows
+                    .iter_mut()
+                    .take(span.end)
+                    .skip(span.start)
+                    .for_each(|r| *r = 0);
+            }
         }
         let mut buf = Vec::with_capacity(64 * 1024);
         queue!(buf, BeginSynchronizedUpdate)?;
@@ -116,7 +151,7 @@ impl Display {
             .iter()
             .filter_map(|img| match img.kind {
                 ImageKind::Kitty { id, .. } => Some((id, img.row, img.col)),
-                ImageKind::Inline(_) => None,
+                ImageKind::Inline { .. } => None,
             })
             .collect();
         for gone in self.kitty.iter().filter(|k| !wanted.contains(k)) {
@@ -143,23 +178,18 @@ impl Display {
     ) -> io::Result<()> {
         let mut placed = Vec::new();
         for img in images {
-            let ImageKind::Inline(ref data) = img.kind else {
+            let ImageKind::Inline { ref data, .. } = img.kind else {
                 continue;
-            };
-            let key = {
-                let mut h = DefaultHasher::new();
-                (img.row, img.col, Rc::as_ptr(data)).hash(&mut h);
-                h.finish()
             };
             let span = img.row as usize..(img.row + img.rows) as usize;
             let touched = span
                 .clone()
                 .any(|r| rewritten.get(r).copied().unwrap_or(false));
-            if touched || !self.inline.contains(&key) {
+            if touched || !self.inline.iter().any(|shown| img.is(shown)) {
                 queue!(buf, MoveTo(img.col, img.row))?;
                 buf.extend_from_slice(data.as_bytes());
             }
-            placed.push(key);
+            placed.push(img.clone());
         }
         self.inline = placed;
         Ok(())
@@ -408,5 +438,39 @@ mod tests {
         assert!(out.contains("a=d,d=i,i=7") && out.contains("a=p,i=7,p=1"));
         s.images.clear();
         assert!(present(&mut d, &s).contains("a=d,d=i,i=7"));
+    }
+
+    #[test]
+    fn rows_under_an_inline_image_are_rewritten_when_it_goes() {
+        let image = |data: &str, cols| PlacedImage {
+            row: 1,
+            col: 0,
+            rows: 2,
+            kind: ImageKind::Inline {
+                data: Rc::from(data),
+                cols,
+            },
+        };
+        let shown = |images| {
+            let mut s = screen((0..4).map(|_| row(vec![])).collect());
+            s.images = images;
+            s
+        };
+        // iTerm2 and Sixel images stay in the cells until text is written there.
+        let erased = |next: Vec<PlacedImage>| {
+            let mut d = Display::default();
+            present(&mut d, &shown(vec![image("pixels", 6)]));
+            let out = present(&mut d, &shown(next));
+            [1, 2, 3, 4].map(|r| out.contains(&format!("\x1b[{r};1H\x1b[0m")))
+        };
+        let under = [false, true, true, false];
+        assert_eq!(erased(vec![]), under, "the image is gone");
+        assert_eq!(erased(vec![image("other", 4)]), under, "a narrower one");
+        assert_eq!(erased(vec![image("", 6)]), under, "one still encoding");
+        assert_eq!(
+            erased(vec![image("frame 2", 6)]),
+            [false; 4],
+            "the next frame of an animation covers the last"
+        );
     }
 }

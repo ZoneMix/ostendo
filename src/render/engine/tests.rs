@@ -378,7 +378,7 @@ fn images_encode_in_the_background_without_moving_the_slide() {
     p.height = 20;
     let sixel = |p: &mut Presenter| match &p.compose().images[..] {
         [img] => match &img.kind {
-            display::ImageKind::Inline(data) => data.to_string(),
+            display::ImageKind::Inline { data, .. } => data.to_string(),
             display::ImageKind::Kitty { .. } => unreachable!(),
         },
         other => panic!("{} images", other.len()),
@@ -446,7 +446,7 @@ fn a_reload_applies_the_shown_slides_fullscreen_directive() {
     let path = dir.path().join("deck.md");
     let deck = "# One\n---\n# Two\n---\n# Three";
     let mut p = presenter_at(deck, path.clone());
-    let mut bar_after = |p: &mut Presenter, text: String| {
+    let bar_after = |p: &mut Presenter, text: String| {
         std::fs::write(&path, text).unwrap();
         p.reload();
         screen(p).pop().unwrap()
