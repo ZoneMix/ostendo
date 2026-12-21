@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -87,6 +87,7 @@ async fn accept_loop(
     polls: watch::Sender<String>,
 ) {
     let slots = Arc::new(Semaphore::new(MAX_VOTERS));
+    let run = run_message();
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
@@ -96,13 +97,23 @@ async fn accept_loop(
         };
         let commands = commands.clone();
         let polls = polls.subscribe();
+        let run = run.clone();
         tokio::spawn(async move {
             if let Ok(Some(ws)) = tokio::time::timeout(PRE_AUTH_TIMEOUT, accept(stream)).await {
-                handle_voter(ws, commands, polls).await;
+                handle_voter(ws, run, commands, polls).await;
             }
             drop(permit);
         });
     }
+}
+
+/// Names this run of the deck, so a page that remembers a vote from an
+/// earlier one (a rehearsal, say) lets its owner vote again.
+fn run_message() -> String {
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(r#"{{"type":"run","id":"{:x}"}}"#, started.as_nanos())
 }
 
 async fn accept(stream: TcpStream) -> Option<WebSocketStream<TcpStream>> {
@@ -161,10 +172,14 @@ struct Vote {
 
 async fn handle_voter(
     ws: WebSocketStream<TcpStream>,
+    run: String,
     commands: mpsc::Sender<RemoteCommand>,
     polls: watch::Receiver<String>,
 ) {
-    let (sink, mut incoming) = ws.split();
+    let (mut sink, mut incoming) = ws.split();
+    if sink.send(Message::Text(run.into())).await.is_err() {
+        return;
+    }
     let forward = tokio::spawn(show_latest(sink, polls.clone()));
 
     let mut voted = HashSet::new();
@@ -195,11 +210,42 @@ async fn handle_voter(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::SinkExt;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Error as WsError;
+
+    #[tokio::test]
+    async fn a_remembered_vote_counts_only_for_the_run_it_was_cast_in() {
+        let run_of = |port: u16| async move {
+            let url = format!("ws://127.0.0.1:{port}/");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            ws.next().await.unwrap().unwrap().to_string()
+        };
+        let start = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            (port, spawn(listener, mpsc::channel().0).unwrap())
+        };
+        let ((rehearsal, _polls), (talk, _more)) = (start(), start());
+        let (first, second) = (run_of(rehearsal).await, run_of(talk).await);
+        assert_eq!(first, run_of(rehearsal).await, "a refresh is the same run");
+
+        let test = r#"
+            const join = (run) => {
+                receive(run);
+                receive({ type: "poll", id: "p1", question: "Q", options: ["a"], counts: [0] });
+            };
+            join(FIRST);
+            main.children[1].onclick();
+            join(FIRST);
+            check(main.children[1].disabled, "a refresh keeps the vote");
+            join(SECOND);
+            check(!main.children[1].disabled, "a new run takes a new vote");
+        "#;
+        let test = test.replace("FIRST", &first).replace("SECOND", &second);
+        assert_eq!(super::super::tests::run_page(VOTE_HTML, &test), "");
+    }
 
     #[test]
     fn a_tap_survives_votes_that_arrive_during_it() {
@@ -256,6 +302,7 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/"))
             .await
             .unwrap();
+        ws.next().await.unwrap().unwrap(); // names the run
         let first = ws.next().await.unwrap().unwrap();
         assert_eq!(first.to_text().unwrap(), r#"{"type":"poll","id":"p1"}"#);
         for msg in [

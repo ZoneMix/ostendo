@@ -55,7 +55,7 @@
 var main = document.getElementById("main");
 var statusEl = document.getElementById("status");
 var ws = null, poll = null, memory = {};
-var shown = null, buttons = [], totalEl = null;
+var run = "", shown = null, buttons = [], totalEl = null;
 
 function el(tag, cls, text) {
   var e = document.createElement(tag);
@@ -64,10 +64,14 @@ function el(tag, cls, text) {
   return e;
 }
 
-// A refresh opens a new connection, which the server would let vote again.
+// A refresh opens a new connection, which the server would let vote again. A
+// poll has the same id every time the deck is presented, hence the run.
+function voteKey(id) { return "ostendo-vote-" + run + "-" + id; }
+
 function myVote(id) {
-  if (id in memory) return memory[id];
-  try { return localStorage.getItem("ostendo-vote-" + id); } catch (e) { return null; }
+  var key = voteKey(id);
+  if (key in memory) return memory[key];
+  try { return localStorage.getItem(key); } catch (e) { return null; }
 }
 
 // Builds a poll once: every vote in the room sends an update, and replacing a
@@ -112,8 +116,8 @@ function render() {
 function vote(i) {
   if (!ws || ws.readyState !== 1 || myVote(poll.id) !== null) return;
   ws.send(JSON.stringify({ type: "vote", poll: poll.id, option: i }));
-  memory[poll.id] = String(i);
-  try { localStorage.setItem("ostendo-vote-" + poll.id, String(i)); } catch (e) {}
+  memory[voteKey(poll.id)] = String(i);
+  try { localStorage.setItem(voteKey(poll.id), String(i)); } catch (e) {}
   render();
 }
 
@@ -122,6 +126,7 @@ function connect() {
   ws.onopen = function () { statusEl.textContent = "live"; };
   ws.onmessage = function (e) {
     var d = JSON.parse(e.data);
+    if (d.type === "run") { run = d.id; return; }
     var s = document.documentElement.style;
     if (d.bg) {
       s.setProperty("--bg", d.bg);
