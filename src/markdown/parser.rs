@@ -15,8 +15,9 @@ use crate::render::animation::{
     parse_entrance, parse_loop_animation, parse_transition, LoopAnimation,
 };
 
+use super::comments::{comments, opens_comment};
 use super::regex_patterns::*;
-use super::split::{opens_comment, split_front_matter, split_slides, Fence};
+use super::split::{split_front_matter, split_slides, Fence};
 use super::tables::{parse_table_alignments, parse_table_cells, TableParseState};
 
 pub use super::inline::parse_inline_formatting;
@@ -65,7 +66,7 @@ fn parse_front_matter(lines: &[&str], first_line: usize) -> PresentationMeta {
     // Inside `templates:`, an indented `name:` starts a template and deeper
     // `directive: value` lines fill it.
     let mut in_templates = false;
-    let mut template: Option<String> = None;
+    let mut template: Option<(usize, String)> = None;
     for (i, line) in lines.iter().enumerate() {
         let Some(caps) = FRONT_MATTER_KV_RE.captures(line.trim()) else {
             continue;
@@ -76,15 +77,19 @@ fn parse_front_matter(lines: &[&str], first_line: usize) -> PresentationMeta {
                 message: msg,
             })
         };
-        let val = caps[2].trim().trim_matches('"').to_string();
-        let indented = line.starts_with([' ', '\t']);
+        let val = front_matter_value(&caps[2]).to_string();
+        let indent = line.len() - line.trim_start().len();
+        let indented = indent > 0;
         if indented && in_templates {
-            if val.is_empty() {
-                template = Some(caps[1].to_string());
-                meta.templates.entry(caps[1].to_string()).or_default();
-            } else if let Some(name) = &template {
-                let entry = meta.templates.entry(name.clone()).or_default();
-                entry.push((caps[1].to_string(), Some(val)));
+            match &template {
+                Some((name_indent, name)) if indent > *name_indent => {
+                    let entry = meta.templates.entry(name.clone()).or_default();
+                    entry.push((caps[1].to_string(), (!val.is_empty()).then_some(val)));
+                }
+                _ => {
+                    template = Some((indent, caps[1].to_string()));
+                    meta.templates.entry(caps[1].to_string()).or_default();
+                }
             }
             continue;
         }
@@ -143,7 +148,22 @@ fn parse_front_matter(lines: &[&str], first_line: usize) -> PresentationMeta {
     meta
 }
 
-const FRONT_MATTER_KEYS: &[&str] = &[
+/// A value without its quotes or a trailing ` # comment`.
+fn front_matter_value(raw: &str) -> &str {
+    let raw = raw.trim();
+    let quoted = ['"', '\''].iter().find_map(|&quote| {
+        let (inner, rest) = raw.strip_prefix(quote)?.split_once(quote)?;
+        let rest = rest.trim();
+        (rest.is_empty() || rest.starts_with('#')).then_some(inner)
+    });
+    quoted.unwrap_or_else(|| {
+        // The spaces keep `#88c0d0` and `Rust #1` whole.
+        let end = raw.find(" # ").unwrap_or(raw.len());
+        raw[..end].trim_end()
+    })
+}
+
+pub(super) const FRONT_MATTER_KEYS: &[&str] = &[
     "title",
     "author",
     "date",
@@ -240,7 +260,13 @@ fn parse_clamped(value: &str, min: i64, max: i64) -> Option<i64> {
 /// `sparkle` or `sparkle(figlet)`.
 fn parse_loop_directive(value: &str) -> Option<(LoopAnimation, Option<String>)> {
     let (name, target) = match value.split_once('(') {
-        Some((name, rest)) => (name, Some(rest.strip_suffix(')')?.to_string())),
+        Some((name, rest)) => {
+            let target = rest.strip_suffix(')')?;
+            if !matches!(target, "figlet" | "image") {
+                return None;
+            }
+            (name, Some(target.to_string()))
+        }
         None => (value, None),
     };
     Some((parse_loop_animation(name)?, target))
@@ -259,8 +285,9 @@ fn slide_directive(s: &mut Slide, name: &str, value: Option<&str>) -> Option<boo
             !v.is_empty()
         }
         "ascii_title" => {
-            s.ascii_title = true;
-            true
+            let on = value.map_or(Some(true), parse_bool);
+            s.ascii_title = on.unwrap_or(s.ascii_title);
+            on.is_some()
         }
         "font_size" => set(&mut s.font_size, parse_clamped(v, -20, 20).map(|n| n as i8)),
         "text_scale" => set(&mut s.text_scale, parse_clamped(v, 1, 7).map(|n| n as u8)),
@@ -319,31 +346,35 @@ fn parse_bool(value: &str) -> Option<bool> {
 }
 
 /// `# Title` plus `label: value` lines; the value is the leading number of
-/// what follows the colon, so units and notes may follow it.
-fn parse_chart(source: &str, columns: bool) -> Chart {
+/// what follows the last colon that has one, so units and notes may follow it.
+/// Also returns the indexes of the lines that are neither.
+fn parse_chart(source: &str, columns: bool) -> (Chart, Vec<usize>) {
     let mut chart = Chart {
         title: None,
         bars: Vec::new(),
         columns,
     };
-    for line in source.lines().map(str::trim) {
-        if let Some(title) = line.strip_prefix("# ") {
-            chart.title = Some(title.trim().to_string());
-        } else if let Some((label, rest)) = line.rsplit_once(':') {
-            let shown = rest.trim();
+    let mut ignored = Vec::new();
+    for (i, line) in source.lines().map(str::trim).enumerate() {
+        let bar = line.rmatch_indices(':').find_map(|(colon, _)| {
+            let shown = line[colon + 1..].trim();
             let number: String = shown
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
                 .filter(|&c| c != ',')
                 .collect();
-            if let Ok(value) = number.parse::<f64>() {
-                chart
-                    .bars
-                    .push((label.trim().to_string(), value, shown.to_string()));
-            }
+            let value = number.parse::<f64>().ok()?;
+            Some((line[..colon].trim().to_string(), value, shown.to_string()))
+        });
+        if let Some(title) = line.strip_prefix("# ") {
+            chart.title = Some(title.trim().to_string());
+        } else if let Some(bar) = bar {
+            chart.bars.push(bar);
+        } else if !line.is_empty() {
+            ignored.push(i);
         }
     }
-    chart
+    (chart, ignored)
 }
 
 /// `# question`, then an option per line; list markers are optional.
@@ -421,45 +452,57 @@ fn resolve_path(base_dir: Option<&Path>, path: &str) -> PathBuf {
 }
 
 /// Info string: first word is the language (`diagram` selects the diagram engine), plus
-/// optional `+exec`/`+pty`, `style=<name>`, `{label: "..."}` and `{1,3-5|all}` highlights.
-fn fence_kind(info: &str) -> FenceKind {
-    let mut language = "";
+/// optional `+exec`/`+pty`, `style=<name>`, `{label: "..."}` and `{1,3-5|all}` highlights,
+/// in any order. Also returns the parts that look like one of these but are not.
+fn fence_kind(info: &str) -> (FenceKind, Vec<String>) {
+    let label = FENCE_LABEL_RE
+        .captures(info)
+        .map_or(String::new(), |c| c[1].to_string());
+    let info = FENCE_LABEL_RE.replace(info, " ");
+    let mut highlights = Vec::new();
+    let mut ignored = Vec::new();
+    let mut words = Vec::new();
+    let mut rest = info.as_ref();
+    while let Some((before, after)) = rest.split_once('{') {
+        words.extend(before.split_whitespace());
+        let (group, tail) = after.split_once('}').unwrap_or((after, ""));
+        match parse_highlights(group) {
+            Some(groups) => highlights = groups,
+            None => ignored.push(format!("{{{group}}}")),
+        }
+        rest = tail;
+    }
+    words.extend(rest.split_whitespace());
+
+    let is_flag = |w: &&str| w.starts_with('+') || w.starts_with("style=");
+    let language = words.iter().find(|w| !is_flag(w)).copied().unwrap_or("");
     let mut exec_mode = None;
     let mut style = DiagramStyle::Box;
-    for word in info.split('{').next().unwrap_or("").split_whitespace() {
-        match word {
-            "+exec" => exec_mode = Some(ExecMode::Exec),
-            "+pty" => exec_mode = Some(ExecMode::Pty),
-            "style=bracket" => style = DiagramStyle::Bracket,
-            "style=vertical" => style = DiagramStyle::Vertical,
-            _ if language.is_empty() => language = word,
-            _ => {}
+    let mut columns = false;
+    for word in words.into_iter().filter(is_flag) {
+        match (language, word) {
+            ("diagram", "style=box") => style = DiagramStyle::Box,
+            ("diagram", "style=bracket") => style = DiagramStyle::Bracket,
+            ("diagram", "style=vertical") => style = DiagramStyle::Vertical,
+            ("chart", "style=columns") => columns = true,
+            (_, "+exec") => exec_mode = Some(ExecMode::Exec),
+            (_, "+pty") => exec_mode = Some(ExecMode::Pty),
+            _ => ignored.push(word.to_string()),
         }
     }
-    match language {
-        "diagram" => return FenceKind::Diagram(style),
-        "chart" => {
-            return FenceKind::Chart {
-                columns: info.contains("style=columns"),
-            }
-        }
-        "qr" => return FenceKind::Qr,
-        "poll" => return FenceKind::Poll,
-        _ => {}
-    }
-    FenceKind::Code {
-        language: language.to_string(),
-        label: FENCE_LABEL_RE
-            .captures(info)
-            .map_or(String::new(), |c| c[1].to_string()),
-        exec_mode,
-        highlights: info
-            .split('{')
-            .skip(1)
-            .filter_map(|group| parse_highlights(group.split('}').next()?))
-            .next()
-            .unwrap_or_default(),
-    }
+    let kind = match language {
+        "diagram" => FenceKind::Diagram(style),
+        "chart" => FenceKind::Chart { columns },
+        "qr" => FenceKind::Qr,
+        "poll" => FenceKind::Poll,
+        _ => FenceKind::Code {
+            language: language.to_string(),
+            label,
+            exec_mode,
+            highlights,
+        },
+    };
+    (kind, ignored)
 }
 
 /// `1,3-5|7|all`: groups separated by `|`, each `all` or comma-separated lines
@@ -494,12 +537,28 @@ fn parse_slide(
     for (i, line) in lines.iter().enumerate() {
         builder.at = first_line + i;
         builder.math_closes_below = last_math_close.is_some_and(|end| end > i);
+        builder.comment_opens = opens_comment(&lines[i..]);
+        builder.table_starts =
+            line.contains('|') && lines.get(i + 1).is_some_and(|l| TABLE_SEP_RE.is_match(l));
         builder.line(line);
     }
-    if let Some(OpenBlock::Fence { at, .. }) = builder.open {
+    let unclosed = match &builder.open {
+        Some(OpenBlock::Fence { at, .. }) => Some((*at, "code block has no closing fence")),
+        Some(OpenBlock::Comment { at, .. }) => Some((
+            *at,
+            "comment has no closing `-->`, so the rest of the slide is hidden",
+        )),
+        Some(OpenBlock::Preamble { at, .. }) => Some((
+            *at,
+            "preamble has no `preamble_end`, so the rest of the slide is hidden",
+        )),
+        Some(OpenBlock::Math(_)) | None => None,
+    };
+    if let Some((at, message)) = unclosed {
         builder.at = at;
-        builder.warn("code block has no closing fence".to_string());
+        builder.warn(message.to_string());
     }
+    builder.close_open_block();
     let warnings = std::mem::take(&mut builder.warnings);
     let mut slide = builder.finish();
     if slide.section.is_empty() {
@@ -514,8 +573,13 @@ fn parse_slide(
 /// Multi-line constructs that consume lines until their closing marker. One left open at the
 /// end of the slide is closed there.
 enum OpenBlock {
-    Notes,
-    Comment,
+    Comment {
+        at: usize,
+        /// Whether it holds speaker notes; its first line of text decides.
+        notes: Option<bool>,
+        /// A `<!--` was seen inside.
+        nested: bool,
+    },
     Fence {
         fence: Fence,
         /// Line of the opener, for the warning if it is never closed.
@@ -524,6 +588,7 @@ enum OpenBlock {
         lines: Vec<String>,
     },
     Preamble {
+        at: usize,
         lang: String,
         lines: Vec<String>,
     },
@@ -546,14 +611,24 @@ enum FenceKind {
     Poll,
 }
 
+const STRAY_END: &str =
+    "`-->` outside a comment: the comment before it ended at an earlier `-->`, so text between them may show on the slide";
+
+/// What the previous line leaves open for a text line to continue.
+#[derive(Clone, Copy, PartialEq)]
+enum Flow {
+    Nothing,
+    Paragraph,
+    ListItem,
+}
+
 struct SlideBuilder<'a> {
     slide: Slide,
     base_dir: Option<&'a Path>,
     templates: &'a HashMap<String, Vec<(String, Option<String>)>>,
     open: Option<OpenBlock>,
     title_found: bool,
-    /// The previous line was paragraph text, so the next text line continues it.
-    paragraph_open: bool,
+    flow: Flow,
     /// Image directives may precede the `![]()` line; kept only once a path is set.
     image: SlideImage,
     /// Column directives may precede `column_layout`; kept only once ratios are set.
@@ -566,6 +641,10 @@ struct SlideBuilder<'a> {
     list_indents: Vec<usize>,
     /// A later line of the slide ends with `$$`.
     math_closes_below: bool,
+    /// The next line is a table's `| --- |` line, so this one is its header.
+    table_starts: bool,
+    /// Where on this line a comment starts that goes on below it.
+    comment_opens: Option<usize>,
     /// File line being parsed, for warnings.
     at: usize,
     warnings: Vec<Warning>,
@@ -586,7 +665,7 @@ impl<'a> SlideBuilder<'a> {
             templates,
             open: None,
             title_found: false,
-            paragraph_open: false,
+            flow: Flow::Nothing,
             image: SlideImage {
                 path: PathBuf::new(),
                 alt_text: String::new(),
@@ -607,6 +686,8 @@ impl<'a> SlideBuilder<'a> {
             table: None,
             list_indents: vec![0],
             math_closes_below: false,
+            table_starts: false,
+            comment_opens: None,
             at: 0,
             warnings: Vec::new(),
         }
@@ -620,13 +701,16 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn line(&mut self, line: &str) {
-        let continues_paragraph = std::mem::take(&mut self.paragraph_open);
+        let flow = std::mem::replace(&mut self.flow, Flow::Nothing);
         if self.open.is_some() {
             self.continue_open_block(line);
         } else if let Some((fence, info)) = Fence::parse(line) {
             self.flush_quote();
             self.flush_table();
-            let kind = fence_kind(info);
+            let (kind, ignored) = fence_kind(info);
+            for part in ignored {
+                self.warn(format!("ignored '{part}' on a code fence"));
+            }
             let lines = Vec::new();
             self.open = Some(OpenBlock::Fence {
                 fence,
@@ -639,47 +723,129 @@ impl<'a> SlideBuilder<'a> {
         {
             self.open = Some(OpenBlock::Math(Vec::new()));
             self.continue_open_block(first);
-        } else if opens_comment(line) {
-            self.open_comment(line);
-        } else if line.trim_start().starts_with("<!--") {
-            if let Some(caps) = DIRECTIVE_RE.captures(line) {
-                self.directive(&caps[1], caps.get(2).map(|m| m.as_str()));
-            }
         } else {
-            self.content(line, continues_paragraph);
+            self.content_with_comments(line, flow);
         }
     }
 
-    /// `<!-- notes:` starts multi-line notes (text may begin on the same line); any other
-    /// unclosed `<!--` hides lines up to `-->`.
-    fn open_comment(&mut self, line: &str) {
-        let body = line.trim_start()["<!--".len()..].trim_start();
-        match body.strip_prefix("notes:") {
-            Some(first) => {
-                if !first.trim().is_empty() {
-                    self.notes.push(first.trim().to_string());
-                }
-                self.open = Some(OpenBlock::Notes);
+    /// Shows what a line holds besides its comments, which act in source order around it.
+    fn content_with_comments(&mut self, line: &str, flow: Flow) {
+        let mut text = String::new();
+        let mut after = Vec::new();
+        let mut from = 0;
+        let mut leading = false;
+        let mut found = comments(line).into_iter().peekable();
+        while let Some((start, end)) = found.next() {
+            let Some(end) = end.or(self.comment_opens.map(|_| line.len())) else {
+                break;
+            };
+            text.push_str(&line[from..start]);
+            from = end;
+            let comment = &line[start..end];
+            if text.trim().is_empty() {
+                leading = true;
+                self.comment(comment);
+            } else {
+                after.push(comment);
             }
-            None => self.open = Some(OpenBlock::Comment),
+            let nested = comment.ends_with("-->") && comment[4..].contains("<!--");
+            let stray = found.peek().is_none() && line[end..].trim_end().ends_with("-->");
+            if nested {
+                self.warn_nested(self.at);
+            } else if stray {
+                self.warn(STRAY_END.to_string());
+            }
+            if nested || stray {
+                // The rest is most likely more of the comment.
+                from = line.len();
+                break;
+            }
+        }
+        text.push_str(&line[from..]);
+        let text = if leading { text.trim() } else { &text };
+        if from == 0 || !text.is_empty() {
+            if text.trim_end().ends_with("-->") {
+                self.warn(STRAY_END.to_string());
+            }
+            self.content(text, flow);
+        }
+        for comment in after {
+            self.comment(comment);
+        }
+    }
+
+    /// A comment on one line, or the first line of a longer one.
+    fn comment(&mut self, comment: &str) {
+        if !comment.ends_with("-->") {
+            self.open = Some(OpenBlock::Comment {
+                at: self.at,
+                notes: None,
+                nested: false,
+            });
+            self.continue_comment(&comment[4..]);
+        } else if let Some(caps) = DIRECTIVE_RE.captures(comment) {
+            self.directive(&caps[1], caps.get(2).map(|m| m.as_str()));
+        }
+    }
+
+    fn warn_nested(&mut self, opened: usize) {
+        self.warn(format!(
+            "`<!--` inside the comment from line {opened}: that comment ends at the next `-->` and what follows shows on the slide"
+        ));
+    }
+
+    /// Notes are kept and any other comment is hidden, up to `-->`.
+    fn continue_comment(&mut self, line: &str) {
+        let Some(OpenBlock::Comment { at, notes, nested }) = &mut self.open else {
+            return;
+        };
+        let end = line.find("-->");
+        let mut text = end.map_or(line, |i| line[..i].trim_end());
+        let holds_opener = text.contains("<!--");
+        *nested |= holds_opener;
+        let first = notes.is_none() && !text.trim().is_empty();
+        let mut ignored = None;
+        if first {
+            let name = DIRECTIVE_NAME_RE.captures(text);
+            let starts_notes = name
+                .as_ref()
+                .is_some_and(|c| &c[1] == "notes" && &c[2] == ":");
+            *notes = Some(starts_notes);
+            if starts_notes {
+                text = text.split_once(':').map_or("", |(_, t)| t.trim());
+            } else {
+                ignored = name;
+            }
+        }
+        if *notes == Some(true) && !(text.trim().is_empty() && (first || end.is_some())) {
+            self.notes.push(text.to_string());
+        }
+        let (at, nested) = (*at, *nested);
+        if let Some(name) = ignored {
+            self.ignored_directive(&name[1], &name[2] == ":");
+        }
+        if holds_opener {
+            self.warn_nested(at);
+        }
+        if let Some(end) = end {
+            self.open = None;
+            // Text here is more likely what the author still took for the comment than content.
+            if !line[end + 3..].trim().is_empty() && !nested {
+                self.warn("text after the `-->` of a longer comment is hidden".to_string());
+            }
         }
     }
 
     fn continue_open_block(&mut self, line: &str) {
         let closed = match &mut self.open {
-            Some(OpenBlock::Notes) => {
-                let end = line.find("-->");
-                let text = end.map_or(line, |i| line[..i].trim_end());
-                if end.is_none() || !text.trim().is_empty() {
-                    self.notes.push(text.to_string());
-                }
-                end.is_some()
+            Some(OpenBlock::Comment { .. }) => {
+                self.continue_comment(line);
+                false
             }
-            Some(OpenBlock::Comment) => line.contains("-->"),
             Some(OpenBlock::Fence { fence, lines, .. }) => {
                 let closed = fence.is_closed_by(line);
                 if !closed {
-                    lines.push(line.to_string());
+                    lines.push(fence.dedent(line).to_string());
                 }
                 closed
             }
@@ -706,8 +872,24 @@ impl<'a> SlideBuilder<'a> {
 
     fn close_open_block(&mut self) {
         match self.open.take() {
-            Some(OpenBlock::Fence { kind, lines, .. }) => {
+            Some(OpenBlock::Fence {
+                kind, lines, at, ..
+            }) => {
                 let source = lines.join("\n");
+                let figure = match &kind {
+                    FenceKind::Diagram(_) => "diagram",
+                    FenceKind::Chart { .. } => "chart",
+                    FenceKind::Qr => "QR code",
+                    FenceKind::Poll => "poll",
+                    FenceKind::Code { language, .. } if language == "mermaid" => "Mermaid diagram",
+                    FenceKind::Code { .. } => "",
+                };
+                if !figure.is_empty() && self.column_mut().is_some() {
+                    self.warnings.push(Warning {
+                        line: at,
+                        message: format!("a {figure} cannot go in a column: it shows below them"),
+                    });
+                }
                 match kind {
                     FenceKind::Diagram(style) => {
                         self.push_block(Block::Diagram(self.slide.diagram_blocks.len()));
@@ -717,7 +899,12 @@ impl<'a> SlideBuilder<'a> {
                     }
                     FenceKind::Chart { columns } => {
                         self.push_block(Block::Chart(self.slide.charts.len()));
-                        self.slide.charts.push(parse_chart(&source, columns));
+                        let (chart, ignored) = parse_chart(&source, columns);
+                        self.slide.charts.push(chart);
+                        self.warnings.extend(ignored.into_iter().map(|i| Warning {
+                            line: at + 1 + i,
+                            message: "chart line without a `label: value` pair (values are positive numbers)".to_string(),
+                        }));
                     }
                     FenceKind::Poll => {
                         self.push_block(Block::Poll(self.slide.polls.len()));
@@ -762,8 +949,12 @@ impl<'a> SlideBuilder<'a> {
                     }
                 }
             }
-            Some(OpenBlock::Preamble { lang, lines }) => {
-                self.slide.code_preambles.insert(lang, lines.join("\n"));
+            Some(OpenBlock::Preamble { lang, lines, .. }) => {
+                let preamble = self.slide.code_preambles.entry(lang).or_default();
+                if !preamble.is_empty() {
+                    preamble.push('\n');
+                }
+                preamble.push_str(&lines.join("\n"));
             }
             Some(OpenBlock::Math(lines)) => {
                 let tex = lines.join("\n").trim().to_string();
@@ -778,7 +969,7 @@ impl<'a> SlideBuilder<'a> {
                     }
                 }
             }
-            Some(OpenBlock::Notes | OpenBlock::Comment) | None => {}
+            Some(OpenBlock::Comment { .. }) | None => {}
         }
     }
 
@@ -793,6 +984,7 @@ impl<'a> SlideBuilder<'a> {
                 if !v.is_empty() {
                     let lang = v.to_string();
                     self.open = Some(OpenBlock::Preamble {
+                        at: self.at,
                         lang,
                         lines: Vec::new(),
                     });
@@ -813,6 +1005,7 @@ impl<'a> SlideBuilder<'a> {
             "column_layout" | "column" | "reset_layout" => {
                 self.flush_quote();
                 self.flush_table();
+                self.flow = Flow::Nothing;
                 self.column_directive(name, v)
             }
             "column_separator" => {
@@ -833,6 +1026,7 @@ impl<'a> SlideBuilder<'a> {
                 // A quote or table continues after the pause as a separate one.
                 self.flush_quote();
                 self.flush_table();
+                self.flow = Flow::Nothing;
                 self.sync_column_pauses();
                 self.slide.steps.push(Step::Pause(self.slide.blocks.len()));
                 true
@@ -852,6 +1046,17 @@ impl<'a> SlideBuilder<'a> {
         }
     }
 
+    /// A comment over several lines that looks like a directive other than notes.
+    fn ignored_directive(&mut self, name: &str, colon: bool) {
+        if name == "notes" {
+            self.warn("notes need a colon: `<!-- notes: ... -->`".to_string());
+        } else if DIRECTIVES.contains(&name) {
+            self.warn(format!("directive '{name}' must be on one line"));
+        } else if colon && closest(name, DIRECTIVES).is_some() {
+            self.warn(unknown("directive", name, DIRECTIVES));
+        }
+    }
+
     fn invalid(&mut self, name: &str, value: &str) {
         self.warn(format!("invalid value '{value}' for '{name}'"));
     }
@@ -859,6 +1064,9 @@ impl<'a> SlideBuilder<'a> {
     /// Image directives after a column image apply to that image.
     fn image_directive(&mut self, name: &str, v: &str) -> bool {
         let scale = parse_clamped(v, 1, 100).map(|n| n as u8);
+        if name == "image_color" && crate::theme::colors::hex_to_color(v).is_none() {
+            return false;
+        }
         if let Some(img) = self.column_mut().and_then(|c| c.image.as_mut()) {
             return match name {
                 "image_scale" => set(&mut img.scale, scale),
@@ -907,22 +1115,33 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn column_layout(&mut self, v: &str) -> bool {
-        let ratios: Vec<u8> = v
+        let ratios: Option<Vec<u8>> = v
             .trim_start_matches('[')
             .trim_end_matches(']')
             .split(',')
-            .filter_map(|r| r.trim().parse().ok())
+            .map(|r| r.trim().parse().ok())
             .collect();
-        if !ratios.is_empty() {
-            if !self.slide.blocks.contains(&Block::Columns) {
-                self.push_block(Block::Columns);
-            }
-            self.columns.contents = vec![ColumnContent::default(); ratios.len()];
-            self.columns.ratios = ratios;
-            true
-        } else {
-            false
+        let Some(ratios) = ratios else { return false };
+        if !self.slide.blocks.contains(&Block::Columns) {
+            self.push_block(Block::Columns);
         }
+        let columns = &mut self.columns;
+        if columns.contents.iter().all(|c| c.items.is_empty()) {
+            columns.ratios = ratios;
+        } else {
+            columns
+                .ratios
+                .extend(ratios.iter().skip(columns.contents.len()));
+            self.warnings.push(Warning {
+                line: self.at,
+                message: "a slide has one column layout: these columns continue the first one"
+                    .to_string(),
+            });
+        }
+        columns
+            .contents
+            .resize(columns.ratios.len(), ColumnContent::default());
+        true
     }
 
     /// The selected column; `None` (slide level) also covers indexes past the layout.
@@ -930,13 +1149,26 @@ impl<'a> SlideBuilder<'a> {
         self.columns.contents.get_mut(self.column?)
     }
 
-    fn content(&mut self, line: &str, continues_paragraph: bool) {
+    fn content(&mut self, line: &str, flow: Flow) {
+        // An odd number of backticks before it means it is quoted as code.
+        let shows_as_link = !IMAGE_RE.is_match(line)
+            && INLINE_IMAGE_RE
+                .find_iter(line)
+                .any(|m| line[..m.start()].matches('`').count().is_multiple_of(2));
+        if shows_as_link {
+            self.warn("an image must be alone on its line to show".to_string());
+        }
         if let Some(caps) = BLOCKQUOTE_RE.captures(line) {
             self.quote.push(caps[1].to_string());
             return;
         }
         self.flush_quote();
-        if TABLE_ROW_RE.is_match(line) {
+        let continues_table = self.table.as_ref().is_some_and(|t| {
+            let bare = !t.source.starts_with('|');
+            line.trim_start().starts_with('|')
+                || (bare && line.contains('|') && !LIST_ITEM_RE.is_match(line))
+        });
+        if self.table_starts || continues_table || TABLE_ROW_RE.is_match(line) {
             self.table_row(line);
             return;
         }
@@ -947,12 +1179,14 @@ impl<'a> SlideBuilder<'a> {
 
         if let Some(caps) = HEADING_RE.captures(line) {
             if &caps[1] == "#" && !self.title_found {
-                self.slide.title = super::inline::with_math(&caps[2]);
+                self.slide.title = super::inline::plain_text(&caps[2]);
                 self.title_found = true;
             } else {
                 // Other headings stand alone: shown without markers, never merged with text.
-                self.text(&format!("**{}**", &caps[2]), false);
-                self.paragraph_open = false;
+                // The heading's own `**bold**` or `*italic*` nests only in the other marker.
+                let bold = if caps[2].contains('*') { "__" } else { "**" };
+                self.text(&format!("{bold}{}{bold}", &caps[2]), Flow::Nothing);
+                self.flow = Flow::Nothing;
             }
         } else if let Some(caps) = IMAGE_RE.captures(line) {
             self.image_line(&caps[1], &caps[2]);
@@ -969,16 +1203,19 @@ impl<'a> SlideBuilder<'a> {
                 let indent = caps[1].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
                 self.bullet(indent, text);
             }
+        } else if flow == Flow::ListItem && !line.starts_with(char::is_whitespace) {
+            self.text(line.trim(), Flow::Nothing);
         } else {
-            self.text(line.trim(), continues_paragraph);
+            self.text(line.trim(), flow);
         }
     }
 
     fn image_line(&mut self, alt: &str, path: &str) {
         let path = resolve_path(self.base_dir, path);
-        match self.column_mut() {
+        let replaces = match self.column_mut() {
             Some(col) => {
-                if col.image.is_none() {
+                let replaces = col.image.is_some();
+                if !replaces {
                     col.items.push(ColumnItem::Image);
                 }
                 col.image = Some(ColumnImage {
@@ -986,14 +1223,20 @@ impl<'a> SlideBuilder<'a> {
                     scale: None,
                     color: None,
                 });
+                replaces
             }
             None => {
-                if !self.slide.blocks.contains(&Block::Image) {
+                let replaces = self.slide.blocks.contains(&Block::Image);
+                if !replaces {
                     self.push_block(Block::Image);
                 }
                 self.image.alt_text = alt.to_string();
                 self.image.path = path;
+                replaces
             }
+        };
+        if replaces {
+            self.warn("a slide or column shows one image: this one replaces the last".to_string());
         }
     }
 
@@ -1008,6 +1251,7 @@ impl<'a> SlideBuilder<'a> {
         }
         let depth = (self.list_indents.len() - 1).min(2);
         let bullet = Bullet { text, depth };
+        self.flow = Flow::ListItem;
         if let Some(col) = self.column_mut() {
             col.items.push(ColumnItem::Bullet(col.bullets.len()));
             col.bullets.push(bullet);
@@ -1026,8 +1270,20 @@ impl<'a> SlideBuilder<'a> {
         s.bullets.push(bullet);
     }
 
-    fn text(&mut self, text: &str, continues_paragraph: bool) {
+    fn text(&mut self, text: &str, flow: Flow) {
         if text.is_empty() {
+            return;
+        }
+        if flow == Flow::ListItem {
+            let bullets = match self.column_mut() {
+                Some(col) => &mut col.bullets,
+                None => &mut self.slide.bullets,
+            };
+            if let Some(item) = bullets.last_mut() {
+                item.text.push(' ');
+                item.text.push_str(text);
+            }
+            self.flow = flow;
             return;
         }
         if let Some(col) = self.column_mut() {
@@ -1036,7 +1292,7 @@ impl<'a> SlideBuilder<'a> {
             return;
         }
         let s = &mut self.slide;
-        if continues_paragraph {
+        if flow == Flow::Paragraph {
             if let Some(paragraph) = s.paragraphs.last_mut() {
                 paragraph.push(' ');
                 paragraph.push_str(text);
@@ -1052,26 +1308,39 @@ impl<'a> SlideBuilder<'a> {
             s.blocks.push(Block::Paragraph(s.paragraphs.len()));
             s.paragraphs.push(text.to_string());
         }
-        self.paragraph_open = true;
+        self.flow = Flow::Paragraph;
     }
 
     fn table_row(&mut self, line: &str) {
         let is_separator = TABLE_SEP_RE.is_match(line);
         match &mut self.table {
+            Some(table) if table.has_separator => {
+                let cells = parse_table_cells(line);
+                let extra = cells.len() > table.headers.len();
+                table.rows.push(cells);
+                if extra {
+                    self.warn(
+                        "table row has more cells than the header (write `\\|` for a pipe in a cell)"
+                            .to_string(),
+                    );
+                }
+            }
             Some(table) if is_separator => {
                 table.alignments = parse_table_alignments(line);
                 table.has_separator = true;
             }
-            Some(table) if table.has_separator => table.rows.push(parse_table_cells(line)),
-            None if !is_separator => {
+            // A rule without a header draws nothing.
+            None if is_separator && !self.table_starts => {}
+            _ => {
+                self.flush_table();
                 self.table = Some(TableParseState {
+                    source: line.trim().to_string(),
                     headers: parse_table_cells(line),
                     alignments: Vec::new(),
                     rows: Vec::new(),
                     has_separator: false,
                 });
             }
-            _ => {}
         }
     }
 
@@ -1095,7 +1364,12 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn flush_table(&mut self) {
-        if let Some(t) = self.table.take().filter(|t| t.has_separator) {
+        if let Some(t) = self.table.take() {
+            if !t.has_separator {
+                self.text(&t.source, Flow::Nothing);
+                self.flow = Flow::Nothing;
+                return;
+            }
             let table = Table {
                 headers: t.headers,
                 alignments: t.alignments,
@@ -1154,7 +1428,6 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn finish(mut self) -> Slide {
-        self.close_open_block();
         self.flush_quote();
         self.flush_table();
         self.sync_column_pauses();

@@ -89,7 +89,7 @@ pub struct Slide {
     pub block_quotes: Vec<BlockQuote>,
     /// `<!-- font_size: N -->`, clamped to -20..=20; applied via terminal font control.
     pub font_size: Option<i8>,
-    /// `<!-- text_scale: N -->` (1-7): OSC 66 scale factor for the title.
+    /// `<!-- text_scale: N -->` (1-7): OSC 66 scale factor for the title; 1 is normal size.
     pub text_scale: Option<u8>,
     pub footer: Option<String>,
     pub footer_align: FooterAlign,

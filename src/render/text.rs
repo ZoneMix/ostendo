@@ -2,7 +2,7 @@
 //! the terminal in one pass.
 
 use crossterm::style::Color;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 /// A run of text with uniform styling. `None` colors inherit the row's defaults.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -126,19 +126,27 @@ pub fn printable(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Truncates `s` to at most `max_cols` display columns.
-pub fn truncate_to_width(s: &str, max_cols: usize) -> String {
-    let mut out = String::new();
-    let mut w = 0;
-    for ch in s.chars() {
-        let cw = ch.width().unwrap_or(0);
-        if w + cw > max_cols {
+/// Splits `s` after the longest prefix of at most `max_cols` display columns.
+/// `force` takes one character even if it is wider, so a wrap at the start of
+/// a row cannot stall.
+///
+/// Prefixes are measured whole: an emoji sequence such as `⚠\u{fe0f}` is wider
+/// than the sum of its characters.
+pub fn split_at_width(s: &str, max_cols: usize, force: bool) -> (&str, &str) {
+    let mut end = 0;
+    for (i, ch) in s.char_indices() {
+        let next = i + ch.len_utf8();
+        if s[..next].width() > max_cols && !(force && i == 0) {
             break;
         }
-        out.push(ch);
-        w += cw;
+        end = next;
     }
-    out
+    s.split_at(end)
+}
+
+/// Truncates `s` to at most `max_cols` display columns.
+pub fn truncate_to_width(s: &str, max_cols: usize) -> String {
+    split_at_width(s, max_cols, false).0.to_string()
 }
 
 /// Truncates to `max_cols`, ending with `…` when something was cut.
@@ -181,14 +189,10 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
                 current_w = 0;
                 continue;
             }
-            // A word wider than the line is hard-split; always take at least
-            // one character so a glyph wider than `width` cannot stall.
-            let mut head_len = truncate_to_width(word, width).len();
-            if head_len == 0 {
-                head_len = word.chars().next().map_or(word.len(), char::len_utf8);
-            }
-            lines.push(word[..head_len].to_string());
-            word = &word[head_len..];
+            // A word wider than the line is hard-split.
+            let (head, tail) = split_at_width(word, width, true);
+            lines.push(head.to_string());
+            word = tail;
             if word.is_empty() {
                 break;
             }
@@ -222,6 +226,7 @@ mod tests {
     fn truncation_respects_wide_characters() {
         assert_eq!(truncate_to_width("a→b", 2), "a→");
         assert_eq!(truncate_to_width("日本", 3), "日");
+        assert_eq!(truncate_to_width("⚠\u{fe0f}⚠\u{fe0f}", 3), "⚠\u{fe0f}⚠");
         assert_eq!(ellipsize("presentation", 6), "prese…");
         assert_eq!(ellipsize("short", 6), "short");
     }

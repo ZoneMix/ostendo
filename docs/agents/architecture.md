@@ -5,7 +5,7 @@
 | Path | Responsibility |
 | --- | --- |
 | `main.rs` | CLI (`clap`), `--validate`, `--list-themes`, export, launching presenter |
-| `markdown/split.rs`, `parser.rs`, `regex_patterns.rs`, `inline.rs`, `tables.rs` | Front matter, slide boundaries, regex patterns (`LazyLock`), inline styles, tables |
+| `markdown/split.rs`, `comments.rs`, `parser.rs`, `regex_patterns.rs`, `inline.rs`, `tables.rs` | Front matter, slide boundaries, HTML comments, regex patterns (`LazyLock`), inline styles, tables |
 | `presentation/slide.rs`, `state.rs`, `rehearsal.rs` | `Slide`/`Block` model, saved presentation JSON state, timed `--report` |
 | `render/engine/mod.rs`, `types.rs`, `input.rs`, `navigation.rs`, `state.rs` | `Presenter`, shared engine types (`PresenterConfig`, `Layout`, `SlideFrame`), event loop, keys, `:` commands, themes, toggles |
 | `render/engine/actions.rs`, `frame.rs`, `blocks.rs`, `columns.rs`, `figures.rs` | Code exec, hot reload, remote, layout cache, elements, charts/QR |
@@ -15,8 +15,8 @@
 | `terminal/protocols.rs`, `ascii_art.rs` | Image/font protocol detection; half-block/ASCII fallback |
 | `image_util/`, `diagram/`, `math.rs` | Image decoding/Kitty/Mermaid; diagram DSL; TeX-to-Unicode math |
 | `code/` | Sandboxed code execution, PTY, syntax highlighting |
-| `export/` | HTML, PDF, and PowerPoint (`pptx.rs`, `zip.rs`) export |
-| `remote/` | WebSocket remote server/UI and audience poll voting (`audience.rs`, `vote.html`) |
+| `export/` | HTML (`html.rs`, `html/` with its page style and script), PDF, and PowerPoint (`pptx.rs`, `zip.rs`) export |
+| `remote/` | WebSocket remote server/UI and audience poll voting (`audience.rs`, `vote.html`); `page_stub.js` runs their pages in tests |
 | `theme/`, `watch.rs` | Theme registry (`themes/*.yaml` embedded by `build.rs`); file watcher |
 
 ## Where to Start by Task

@@ -159,6 +159,22 @@ pub struct StateMessage {
 mod tests {
     use super::*;
 
+    /// Runs a page's script in a stub browser, then `test`; returns what failed.
+    pub(super) fn run_page(html: &str, test: &str) -> String {
+        let (_, script) = html.split_once("<script>").unwrap();
+        let (script, _) = script.split_once("</script>").unwrap();
+        let file = tempfile::Builder::new().suffix(".cjs").tempfile().unwrap();
+        let source = format!("{}\n{script}\n{test}", include_str!("page_stub.js"));
+        std::fs::write(file.path(), source).unwrap();
+        match std::process::Command::new("node").arg(file.path()).output() {
+            Ok(out) => String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned(),
+            Err(_) => {
+                eprintln!("skipping: node not installed");
+                String::new()
+            }
+        }
+    }
+
     #[test]
     fn test_state_message_serialization() {
         let msg = StateMessage {

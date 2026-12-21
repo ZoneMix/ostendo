@@ -36,7 +36,7 @@ notes without leaving the shell.
   dark/light pairs you can switch on stage.
 - **Fast.** Only the rows that change are redrawn, inside synchronized
   updates: no flicker, even over SSH and tmux.
-- **Export and record.** Self-contained HTML, PDF through headless Chrome,
+- **Export and record.** Self-contained HTML, PDF through a headless browser,
   editable PowerPoint with speaker notes, and asciinema recordings.
 
 | | |
@@ -211,11 +211,15 @@ shows only the poll on screen: it cannot move slides or see your notes.
 ## Export and record
 
 ```bash
-ostendo talk.md --export html            # talk.html, images embedded
-ostendo talk.md --export pdf -o talk.pdf # needs Chrome/Chromium or wkhtmltopdf
+ostendo talk.md --export html            # one file, images embedded
+ostendo talk.md --export pdf -o talk.pdf # needs Chrome, Chromium, Edge or Brave
 ostendo talk.md --export pptx            # PowerPoint, Keynote, Google Slides
 ostendo talk.md --record talk.cast       # then: asciinema play talk.cast
 ```
+
+HTML and PDF keep the look of the deck: themes, alignment, highlighted code,
+footers and Mermaid diagrams. The HTML file opens in any browser, phones
+included; see [Exports](docs/PRESENTATION_FORMAT.md#exports) for its keys.
 
 Recordings draw images as half blocks unless `--image-mode` says otherwise,
 so they replay anywhere.
