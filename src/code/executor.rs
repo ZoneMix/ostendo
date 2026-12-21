@@ -9,7 +9,7 @@
 
 use crate::presentation::ExecMode;
 use anyhow::{bail, Result};
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,15 @@ static CPP_FN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^(static\s+)?(int|void|char|float|double|long|unsigned|size_t|bool|auto|string|vector<.*>|std::\w+)\s+\**\w+\s*\(",
     )
+    .unwrap()
+});
+
+/// Comments, strings, and character literals in Rust, C, C++, and Go.
+static LITERALS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?s)//[^\n]*|/\*.*?\*/|R"\(.*?\)"|r"[^"]*"|`[^`]*`|"#,
+        r##"r#".*?"#|"(?:\\.|[^"\\])*"|'(?:\\.[^'\n]*|[^'\\])'"##,
+    ))
     .unwrap()
 });
 
@@ -526,6 +535,24 @@ fn spawn_reader(
     })
 }
 
+/// `code` with comments blanked and literals zeroed, byte for byte, so that
+/// braces and names inside them are not taken for code.
+fn mask_literals(code: &str) -> String {
+    LITERALS
+        .replace_all(code, |found: &Captures| {
+            let fill = if found[0].starts_with('/') { ' ' } else { '0' };
+            found[0]
+                .bytes()
+                .map(|b| if b == b'\n' { '\n' } else { fill })
+                .collect::<String>()
+        })
+        .into_owned()
+}
+
+fn has_main(code: &str, pattern: &str) -> bool {
+    Regex::new(pattern).is_ok_and(|main| main.is_match(&mask_literals(code)))
+}
+
 /// Splits a snippet into top-level imports, helper items, and body lines.
 fn split_snippet(
     code: &str,
@@ -581,15 +608,11 @@ fn assemble(
 }
 
 fn wrap_rust(code: &str) -> String {
-    if code.contains("fn main") {
+    if has_main(code, r"\bfn\s+main\s*\(") {
         return code.to_string();
     }
-    let (imports, items, body) = split_snippet(
-        code,
-        |l| l.starts_with("use "),
-        |l| l.starts_with("fn ") || l.starts_with("struct ") || l.starts_with("impl "),
-    );
-    assemble("", &imports, &items, "fn main() {\n", &body, "}\n")
+    // Rust allows every item inside a function, in any order.
+    format!("fn main() {{\n{code}\n}}\n")
 }
 
 fn wrap_c(code: &str) -> String {
@@ -835,6 +858,31 @@ mod tests {
         assert_eq!(collect(exec, 2 * TIMEOUT), ["first", "second"]);
     }
 
+    const RUST_ITEMS: &str = r#"// no fn main() here
+use std::fmt::{
+    Debug,
+    Display,
+};
+#[derive(Debug)]
+struct P(i32);
+const N: i32 = 2;
+macro_rules! make {
+    () => { P(N) };
+}
+fn show<A, B>(
+    a: A,
+    b: B,
+)
+where
+    A: Debug,
+    B: Display,
+{
+    println!("{a:?}\n{b}");
+}
+show(make!(), "{");
+println!("fn main()
+two");"#;
+
     #[test]
     fn bare_snippets_compile_and_run() {
         let cases = [
@@ -842,23 +890,30 @@ mod tests {
                 "rust",
                 "use std::collections::HashMap;\nfn sq(x: i32) -> i32 { x * x }\nlet m: HashMap<i32, i32> = (1..4).map(|i| (i, sq(i))).collect();\nprintln!(\"{}\", m[&3]);",
                 "rustc",
+                "9",
+            ),
+            (
+                "rust",
+                RUST_ITEMS,
+                "rustc",
+                "P(2)|{|fn main()|two",
             ),
             (
                 "c",
                 "int twice(int n) {\n    return n * 2;\n}\nprintf(\"%d\\n\", twice(21));",
                 "cc",
+                "42",
             ),
-            ("cpp", "cout << 6 * 7 << endl;", "c++"),
-            ("go", "fmt.Println(strings.Repeat(\"a\", 3))", "go"),
+            ("cpp", "cout << 6 * 7 << endl;", "c++", "42"),
+            ("go", "fmt.Println(strings.Repeat(\"a\", 3))", "go", "aaa"),
         ];
-        let expected = ["9", "42", "42", "aaa"];
-        for ((lang, code, tool), want) in cases.iter().zip(expected) {
+        for (lang, code, tool, want) in cases {
             if !installed(tool) {
                 eprintln!("skipping {lang}: {tool} not installed");
                 continue;
             }
             let lines = run(lang, code, Duration::from_secs(60));
-            assert_eq!(lines, [want], "{lang}");
+            assert_eq!(lines.join("|"), want, "{lang}: {code}");
         }
     }
 
