@@ -325,8 +325,9 @@ iTerm2, WezTerm) and true-color half blocks everywhere else. Animated GIFs play.
 <!-- reset_layout -->
 ```
 
-Columns hold text, bullets, code, tables, quotes and callouts, and one image
-each, in source order.
+Columns hold text, bullets, code, tables, quotes and callouts, display math, and
+one image each, in source order. A slide has one column layout; diagrams, charts,
+QR codes, polls and Mermaid blocks written in a column show below it.
 `<!-- column_separator: none -->` hides the divider;
 `<!-- column_text_scale: N -->` (2–7) enlarges column text on Kitty.
 

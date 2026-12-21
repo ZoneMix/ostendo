@@ -406,6 +406,38 @@ fn columns_route_content_by_column() {
 }
 
 #[test]
+fn a_second_column_layout_keeps_the_first_ones_content() {
+    let src = concat!(
+        "# T\n<!-- column_layout: [1, 2] -->\n<!-- column: 0 -->\n- a\n<!-- reset_layout -->\nmid\n",
+        "<!-- column_layout: [1, 1, 3] -->\n<!-- column: 0 -->\n- b\n<!-- column: 2 -->\n- c",
+    );
+    let columns = parse(src)[0].columns.clone().unwrap();
+    assert_eq!(columns.ratios, [1, 2, 3]);
+    let texts = columns.contents.iter().map(|c| c.bullets.iter());
+    let texts: Vec<Vec<&str>> = texts
+        .map(|b| b.map(|b| b.text.as_str()).collect())
+        .collect();
+    assert_eq!(texts, [vec!["a", "b"], vec![], vec!["c"]]);
+    assert_warns(src, &[(7, "one column layout")]);
+}
+
+#[test]
+fn what_a_column_cannot_hold_is_reported() {
+    let in_column = |body: &str| {
+        format!("# T\n<!-- column_layout: [1, 1] -->\n<!-- column: 0 -->\n{body}\n<!-- reset_layout -->")
+    };
+    let src = in_column("```chart\na: 1\n```");
+    assert_eq!(parse(&src)[0].charts.len(), 1);
+    assert_warns(&src, &[(4, "a chart cannot go in a column")]);
+    assert_warns(&in_column("```mermaid\nA\n```"), &[(4, "Mermaid")]);
+    assert_warns(&in_column("```sh\nls\n```\n$$x$$"), &[]);
+    assert_warns(
+        "# T\n<!-- column_layout: [300, 1] -->",
+        &[(2, "'[300, 1]'")],
+    );
+}
+
+#[test]
 fn tables_keep_alignment_and_empty_cells() {
     let src = "# Slide\n| Name | Unit | Value |\n| :--- | :---: | ---: |\n| foo | m | 1 |\n| bar |  | 2 |";
     let table = &parse(src)[0].tables[0];

@@ -860,6 +860,20 @@ impl<'a> SlideBuilder<'a> {
                 kind, lines, at, ..
             }) => {
                 let source = lines.join("\n");
+                let figure = match &kind {
+                    FenceKind::Diagram(_) => "diagram",
+                    FenceKind::Chart { .. } => "chart",
+                    FenceKind::Qr => "QR code",
+                    FenceKind::Poll => "poll",
+                    FenceKind::Code { language, .. } if language == "mermaid" => "Mermaid diagram",
+                    FenceKind::Code { .. } => "",
+                };
+                if !figure.is_empty() && self.column_mut().is_some() {
+                    self.warnings.push(Warning {
+                        line: at,
+                        message: format!("a {figure} cannot go in a column: it shows below them"),
+                    });
+                }
                 match kind {
                     FenceKind::Diagram(style) => {
                         self.push_block(Block::Diagram(self.slide.diagram_blocks.len()));
@@ -1078,22 +1092,33 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn column_layout(&mut self, v: &str) -> bool {
-        let ratios: Vec<u8> = v
+        let ratios: Option<Vec<u8>> = v
             .trim_start_matches('[')
             .trim_end_matches(']')
             .split(',')
-            .filter_map(|r| r.trim().parse().ok())
+            .map(|r| r.trim().parse().ok())
             .collect();
-        if !ratios.is_empty() {
-            if !self.slide.blocks.contains(&Block::Columns) {
-                self.push_block(Block::Columns);
-            }
-            self.columns.contents = vec![ColumnContent::default(); ratios.len()];
-            self.columns.ratios = ratios;
-            true
-        } else {
-            false
+        let Some(ratios) = ratios else { return false };
+        if !self.slide.blocks.contains(&Block::Columns) {
+            self.push_block(Block::Columns);
         }
+        let columns = &mut self.columns;
+        if columns.contents.iter().all(|c| c.items.is_empty()) {
+            columns.ratios = ratios;
+        } else {
+            columns
+                .ratios
+                .extend(ratios.iter().skip(columns.contents.len()));
+            self.warnings.push(Warning {
+                line: self.at,
+                message: "a slide has one column layout: these columns continue the first one"
+                    .to_string(),
+            });
+        }
+        columns
+            .contents
+            .resize(columns.ratios.len(), ColumnContent::default());
+        true
     }
 
     /// The selected column; `None` (slide level) also covers indexes past the layout.
