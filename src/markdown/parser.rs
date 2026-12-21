@@ -15,8 +15,9 @@ use crate::render::animation::{
     parse_entrance, parse_loop_animation, parse_transition, LoopAnimation,
 };
 
+use super::comments::{comments, opens_comment};
 use super::regex_patterns::*;
-use super::split::{opens_comment, split_front_matter, split_slides, Fence};
+use super::split::{split_front_matter, split_slides, Fence};
 use super::tables::{parse_table_alignments, parse_table_cells, TableParseState};
 
 pub use super::inline::parse_inline_formatting;
@@ -494,11 +495,24 @@ fn parse_slide(
     for (i, line) in lines.iter().enumerate() {
         builder.at = first_line + i;
         builder.math_closes_below = last_math_close.is_some_and(|end| end > i);
+        builder.comment_opens = opens_comment(&lines[i..]);
         builder.line(line);
     }
-    if let Some(OpenBlock::Fence { at, .. }) = builder.open {
+    let unclosed = match &builder.open {
+        Some(OpenBlock::Fence { at, .. }) => Some((*at, "code block has no closing fence")),
+        Some(OpenBlock::Comment { at, .. }) => Some((
+            *at,
+            "comment has no closing `-->`, so the rest of the slide is hidden",
+        )),
+        Some(OpenBlock::Preamble { at, .. }) => Some((
+            *at,
+            "preamble has no `preamble_end`, so the rest of the slide is hidden",
+        )),
+        Some(OpenBlock::Math(_)) | None => None,
+    };
+    if let Some((at, message)) = unclosed {
         builder.at = at;
-        builder.warn("code block has no closing fence".to_string());
+        builder.warn(message.to_string());
     }
     let warnings = std::mem::take(&mut builder.warnings);
     let mut slide = builder.finish();
@@ -514,8 +528,13 @@ fn parse_slide(
 /// Multi-line constructs that consume lines until their closing marker. One left open at the
 /// end of the slide is closed there.
 enum OpenBlock {
-    Notes,
-    Comment,
+    Comment {
+        at: usize,
+        /// Whether it holds speaker notes; its first line of text decides.
+        notes: Option<bool>,
+        /// A `<!--` was seen inside.
+        nested: bool,
+    },
     Fence {
         fence: Fence,
         /// Line of the opener, for the warning if it is never closed.
@@ -524,6 +543,7 @@ enum OpenBlock {
         lines: Vec<String>,
     },
     Preamble {
+        at: usize,
         lang: String,
         lines: Vec<String>,
     },
@@ -566,6 +586,8 @@ struct SlideBuilder<'a> {
     list_indents: Vec<usize>,
     /// A later line of the slide ends with `$$`.
     math_closes_below: bool,
+    /// Where on this line a comment starts that goes on below it.
+    comment_opens: Option<usize>,
     /// File line being parsed, for warnings.
     at: usize,
     warnings: Vec<Warning>,
@@ -607,6 +629,7 @@ impl<'a> SlideBuilder<'a> {
             table: None,
             list_indents: vec![0],
             math_closes_below: false,
+            comment_opens: None,
             at: 0,
             warnings: Vec::new(),
         }
@@ -639,43 +662,119 @@ impl<'a> SlideBuilder<'a> {
         {
             self.open = Some(OpenBlock::Math(Vec::new()));
             self.continue_open_block(first);
-        } else if opens_comment(line) {
-            self.open_comment(line);
-        } else if line.trim_start().starts_with("<!--") {
-            if let Some(caps) = DIRECTIVE_RE.captures(line) {
-                self.directive(&caps[1], caps.get(2).map(|m| m.as_str()));
-            }
         } else {
-            self.content(line, continues_paragraph);
+            self.content_with_comments(line, continues_paragraph);
         }
     }
 
-    /// `<!-- notes:` starts multi-line notes (text may begin on the same line); any other
-    /// unclosed `<!--` hides lines up to `-->`.
-    fn open_comment(&mut self, line: &str) {
-        let body = line.trim_start()["<!--".len()..].trim_start();
-        match body.strip_prefix("notes:") {
-            Some(first) => {
-                if !first.trim().is_empty() {
-                    self.notes.push(first.trim().to_string());
-                }
-                self.open = Some(OpenBlock::Notes);
+    /// Shows what a line holds besides its comments, which act in source order around it.
+    fn content_with_comments(&mut self, line: &str, continues_paragraph: bool) {
+        let mut text = String::new();
+        let mut after = Vec::new();
+        let mut from = 0;
+        let mut leading = false;
+        for (start, end) in comments(line) {
+            let Some(end) = end.or(self.comment_opens.map(|_| line.len())) else {
+                break;
+            };
+            text.push_str(&line[from..start]);
+            from = end;
+            let comment = &line[start..end];
+            if text.trim().is_empty() {
+                leading = true;
+                self.comment(comment);
+            } else {
+                after.push(comment);
             }
-            None => self.open = Some(OpenBlock::Comment),
+            if comment.ends_with("-->") && comment[4..].contains("<!--") {
+                self.warn_nested(self.at);
+                // Most likely more of the comment.
+                from = line.len();
+                break;
+            }
+        }
+        text.push_str(&line[from..]);
+        let text = if leading { text.trim() } else { &text };
+        if from == 0 || !text.is_empty() {
+            if text.trim_end().ends_with("-->") {
+                self.warn("`-->` without a `<!--` before it shows on the slide".to_string());
+            }
+            self.content(text, continues_paragraph);
+        }
+        for comment in after {
+            self.comment(comment);
+        }
+    }
+
+    /// A comment on one line, or the first line of a longer one.
+    fn comment(&mut self, comment: &str) {
+        if !comment.ends_with("-->") {
+            self.open = Some(OpenBlock::Comment {
+                at: self.at,
+                notes: None,
+                nested: false,
+            });
+            self.continue_comment(&comment[4..]);
+        } else if let Some(caps) = DIRECTIVE_RE.captures(comment) {
+            self.directive(&caps[1], caps.get(2).map(|m| m.as_str()));
+        }
+    }
+
+    fn warn_nested(&mut self, opened: usize) {
+        self.warn(format!(
+            "`<!--` inside the comment from line {opened}: that comment ends at the next `-->` and what follows shows on the slide"
+        ));
+    }
+
+    /// Notes are kept and any other comment is hidden, up to `-->`.
+    fn continue_comment(&mut self, line: &str) {
+        let Some(OpenBlock::Comment { at, notes, nested }) = &mut self.open else {
+            return;
+        };
+        let end = line.find("-->");
+        let mut text = end.map_or(line, |i| line[..i].trim_end());
+        let holds_opener = text.contains("<!--");
+        *nested |= holds_opener;
+        let first = notes.is_none() && !text.trim().is_empty();
+        let mut ignored = None;
+        if first {
+            let name = DIRECTIVE_NAME_RE.captures(text);
+            let starts_notes = name
+                .as_ref()
+                .is_some_and(|c| &c[1] == "notes" && &c[2] == ":");
+            *notes = Some(starts_notes);
+            if starts_notes {
+                text = text.split_once(':').map_or("", |(_, t)| t.trim());
+            } else {
+                ignored = name;
+            }
+        }
+        if *notes == Some(true) && !(text.trim().is_empty() && (first || end.is_some())) {
+            self.notes.push(text.to_string());
+        }
+        let (at, nested) = (*at, *nested);
+        if let Some(name) = ignored {
+            self.ignored_directive(&name[1], &name[2] == ":");
+        }
+        if holds_opener {
+            self.warn_nested(at);
+        }
+        if let Some(end) = end {
+            self.open = None;
+            let rest = line[end + 3..].trim();
+            // After a nested `<!--` this is most likely more of the comment.
+            if !rest.is_empty() && !nested {
+                self.line(rest);
+            }
         }
     }
 
     fn continue_open_block(&mut self, line: &str) {
         let closed = match &mut self.open {
-            Some(OpenBlock::Notes) => {
-                let end = line.find("-->");
-                let text = end.map_or(line, |i| line[..i].trim_end());
-                if end.is_none() || !text.trim().is_empty() {
-                    self.notes.push(text.to_string());
-                }
-                end.is_some()
+            Some(OpenBlock::Comment { .. }) => {
+                self.continue_comment(line);
+                false
             }
-            Some(OpenBlock::Comment) => line.contains("-->"),
             Some(OpenBlock::Fence { fence, lines, .. }) => {
                 let closed = fence.is_closed_by(line);
                 if !closed {
@@ -762,7 +861,7 @@ impl<'a> SlideBuilder<'a> {
                     }
                 }
             }
-            Some(OpenBlock::Preamble { lang, lines }) => {
+            Some(OpenBlock::Preamble { lang, lines, .. }) => {
                 self.slide.code_preambles.insert(lang, lines.join("\n"));
             }
             Some(OpenBlock::Math(lines)) => {
@@ -778,7 +877,7 @@ impl<'a> SlideBuilder<'a> {
                     }
                 }
             }
-            Some(OpenBlock::Notes | OpenBlock::Comment) | None => {}
+            Some(OpenBlock::Comment { .. }) | None => {}
         }
     }
 
@@ -793,6 +892,7 @@ impl<'a> SlideBuilder<'a> {
                 if !v.is_empty() {
                     let lang = v.to_string();
                     self.open = Some(OpenBlock::Preamble {
+                        at: self.at,
                         lang,
                         lines: Vec::new(),
                     });
@@ -849,6 +949,17 @@ impl<'a> SlideBuilder<'a> {
         };
         if !valid {
             self.invalid(name, v);
+        }
+    }
+
+    /// A comment over several lines that looks like a directive other than notes.
+    fn ignored_directive(&mut self, name: &str, colon: bool) {
+        if name == "notes" {
+            self.warn("notes need a colon: `<!-- notes: ... -->`".to_string());
+        } else if DIRECTIVES.contains(&name) {
+            self.warn(format!("directive '{name}' must be on one line"));
+        } else if colon && closest(name, DIRECTIVES).is_some() {
+            self.warn(unknown("directive", name, DIRECTIVES));
         }
     }
 

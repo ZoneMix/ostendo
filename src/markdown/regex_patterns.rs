@@ -9,7 +9,11 @@ fn re(pattern: &str) -> Regex {
 
 /// Single-line `<!-- name -->` or `<!-- name: value -->`: (1) name, (2) value.
 pub(crate) static DIRECTIVE_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^\s*<!--\s*(\w+)\s*(?::\s*(.*?))?\s*-->"));
+    LazyLock::new(|| re(r"^\s*<!--\s*(\w[\w-]*)\s*(?::\s*(.*?))?\s*-->"));
+
+/// First line of a comment that names a directive: (1) name, (2) `:` or nothing.
+pub(crate) static DIRECTIVE_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\s*(\w[\w-]*)\s*(:|$)"));
 
 /// `key: value` line in the front matter block: (1) key, (2) value.
 pub(crate) static FRONT_MATTER_KV_RE: LazyLock<Regex> =

@@ -1,5 +1,6 @@
 //! Markdown presentation parsing.
 
+mod comments;
 mod inline;
 pub mod parser;
 mod regex_patterns;

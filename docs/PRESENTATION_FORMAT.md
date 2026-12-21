@@ -69,7 +69,9 @@ diagram gives up rows when the slide would otherwise need scrolling;
 
 `---` inside a code fence or an HTML comment does not end the slide. A fence
 left open ends with its slide when its only closer lies past a `---` and a new
-fence like ```` ```python ````. `--validate` reports every fence left open.
+fence like ```` ```python ````. A comment left open ends the same way, at a `---`
+with another comment after it. `--validate` reports every fence and comment left
+open.
 
 ## Code blocks
 
@@ -230,7 +232,8 @@ installed, and shown as source otherwise.
 
 ## Directives
 
-Directives apply to the slide they are on.
+Directives apply to the slide they are on. Each fits on one line, except notes,
+and may share it with text: `- Item <!-- pause -->` shows the item only.
 
 ### Layout and text
 
@@ -284,6 +287,10 @@ of notes
 
 Several notes comments on one slide are joined in order. Press `n` to show
 notes under the slide; `N` / `P` scroll them.
+
+A comment ends at the first `-->`, as it does on GitHub. Notes that quote a
+directive such as `<!-- pause -->` therefore end there and the rest would show on
+the slide; `--validate` reports it. Write the directive's name alone instead.
 
 ### Images
 

@@ -590,3 +590,92 @@ fn a_code_block_missing_its_closer_does_not_swallow_the_next_slide() {
         .collect();
     assert_eq!(got, [(2, "code block has no closing fence")]);
 }
+
+/// Each warning of `src` as (line, message).
+fn warnings(src: &str) -> Vec<(usize, String)> {
+    let (meta, _) = parse_presentation(src, None).unwrap();
+    let warnings = meta.warnings.into_iter();
+    warnings.map(|w| (w.line, w.message)).collect()
+}
+
+/// Asserts that `src` warns once per entry, at that line and with that text in the message.
+#[track_caller]
+fn assert_warns(src: &str, expected: &[(usize, &str)]) {
+    let got = warnings(src);
+    let matches = got.len() == expected.len()
+        && got
+            .iter()
+            .zip(expected)
+            .all(|((line, message), (at, text))| line == at && message.contains(text));
+    assert!(matches, "{src}\n got {got:?}\nwant {expected:?}");
+}
+
+#[test]
+fn a_comment_that_ends_early_or_never_is_reported() {
+    let leak = "# T\n<!-- notes:\nSHOW: <!-- pause --> steps\nsecret\n-->\n- a";
+    let s = &parse(leak)[0];
+    assert_eq!(s.notes, "SHOW: <!-- pause", "it ends where GitHub ends it");
+    assert_warns(
+        leak,
+        &[
+            (3, "inside the comment from line 2"),
+            (5, "`-->` without a `<!--`"),
+        ],
+    );
+    let one_line = "# T\n<!-- notes: a <!-- pause --> secret -->\n- b";
+    assert_warns(one_line, &[(2, "inside the comment from line 2")]);
+    assert!(parse(one_line)[0].paragraphs.is_empty() && parse(one_line)[0].subtitle.is_empty());
+    assert_warns(
+        "# T\n<!-- notes: hidden\n- b",
+        &[(2, "comment has no closing `-->`")],
+    );
+    assert_warns(
+        "# T\n<!-- preamble_start: python -->\nimport x",
+        &[(2, "preamble has no `preamble_end`")],
+    );
+}
+
+#[test]
+fn an_unclosed_comment_does_not_swallow_the_next_slide() {
+    let src = "# A\n<!-- notes:\nforgot\n---\n# B\n- b\n<!-- pause -->\n- c\n---\n# C";
+    assert_eq!(titles(&parse(src)), ["A", "B", "C"]);
+    assert_warns(src, &[(2, "comment has no closing `-->`")]);
+}
+
+#[test]
+fn text_and_comments_share_a_line() {
+    let s = &parse(concat!(
+        "# T <!-- notes: one -->\n",
+        "- a <!-- notes: two -->\n",
+        "<!-- pause --> - b\n",
+        "- c <!-- pause -->\n",
+        "- d <!-- notes: three\nfour --> end\n",
+        "- `<!-- pause -->` and a <!-- b\n\n",
+        "- e",
+    ))[0];
+    assert_eq!(s.title, "T");
+    let bullets: Vec<&str> = s.bullets.iter().map(|b| b.text.trim()).collect();
+    assert_eq!(
+        bullets,
+        ["a", "b", "c", "d", "`<!-- pause -->` and a <!-- b", "e"]
+    );
+    assert!(s.bullets.iter().all(|b| b.depth == 0));
+    assert_eq!(s.paragraphs, ["end"]);
+    assert_eq!(s.notes, "one\ntwo\nthree\nfour");
+    assert_eq!(s.steps, [Step::Pause(1), Step::Pause(2)]);
+}
+
+#[test]
+fn comments_over_several_lines_hold_notes_or_say_why_not() {
+    let s = &parse("# T\n<!--\nnotes: a\nb\n-->\n<!-- notes :\nc\n-->")[0];
+    assert_eq!(s.notes, "a\nb\nc");
+    for (comment, warning) in [
+        ("<!-- notes\nx\n-->", "notes need a colon"),
+        ("<!-- Notes:\nx\n-->", "did you mean 'notes'"),
+        ("<!-- footer: a\nb -->", "'footer' must be on one line"),
+        ("<!-- image-scale: 40 -->", "did you mean 'image_scale'"),
+    ] {
+        assert_warns(&format!("# T\n{comment}"), &[(2, warning)]);
+    }
+    assert_warns("# T\n<!--\nTODO: reword\nthis\n-->", &[]);
+}

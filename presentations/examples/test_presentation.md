@@ -1454,7 +1454,7 @@ VERIFY: On this slide, edit the Thank You slide and save; the view jumps there
 - Third point, and the slide is built
 
 <!-- notes:
-FEATURE: <!-- pause --> build steps
+FEATURE: pause build steps
 EXPECTED: One item per press of →; ○ dots in the status bar fill as it builds
 VERIFY: ← hides the last item again; coming back from the next slide shows all three
 -->

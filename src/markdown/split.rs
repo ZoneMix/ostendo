@@ -1,5 +1,6 @@
 //! Deck-level structure: the front matter block and `---` slide boundaries.
 
+use super::comments::{comment_ends_in, opens_comment};
 use super::regex_patterns::FRONT_MATTER_KV_RE;
 
 /// A ```` ``` ```` or `~~~` fence marker (3+ characters at column 0).
@@ -55,11 +56,6 @@ impl Fence {
     }
 }
 
-/// A `<!--` line that does not close on the same line.
-pub(super) fn opens_comment(line: &str) -> bool {
-    line.trim_start().starts_with("<!--") && !line.contains("-->")
-}
-
 /// Splits off a leading `---` block made of `key: value` (or indented) lines. Anything else
 /// after an opening `---` is a slide, so decks that start with a separator keep slide 1.
 pub(super) fn split_front_matter<'a>(
@@ -86,7 +82,8 @@ pub(super) fn split_front_matter<'a>(
 
 /// Splits on `---` lines outside fences and multi-line comments, returning the line
 /// range of each slide. An opener with no closer anywhere below is an ordinary line, so
-/// one unclosed fence cannot swallow the deck; see also [`Fence::reaches_into_next_slide`].
+/// one unclosed fence cannot swallow the deck; see also [`Fence::reaches_into_next_slide`]
+/// and [`comment_ends_in`].
 pub(super) fn split_slides(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
     let last_comment_end = lines.iter().rposition(|l| l.contains("-->"));
     // longest_close[i][tilde]: longest bare fence of that kind at or after line i.
@@ -120,7 +117,9 @@ pub(super) fn split_slides(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
                 fence = Some(open);
             }
         } else {
-            in_comment = opens_comment(line) && last_comment_end.is_some_and(|end| end > i);
+            in_comment = last_comment_end.is_some_and(|end| end > i)
+                && opens_comment(&lines[i..]).is_some()
+                && comment_ends_in(&lines[i + 1..]);
         }
     }
     blocks.push(start..lines.len());
