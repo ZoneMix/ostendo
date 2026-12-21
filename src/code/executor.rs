@@ -358,6 +358,8 @@ impl Job {
             pixel_width: 0,
             pixel_height: 0,
         })?;
+        #[cfg(unix)]
+        close_terminal_input(pair.master.as_ref())?;
         let mut cmd = CommandBuilder::new(&step.program);
         cmd.args(&step.args);
         cmd.cwd(self.cwd());
@@ -378,6 +380,33 @@ impl Job {
             readers: vec![spawn_reader(reader, false, Arc::clone(&self.sink))],
         })
     }
+}
+
+/// Makes reads from the terminal hit end of file, as they do from the closed
+/// stdin of `+exec`: nobody can type an answer, so a prompt would only hang.
+#[cfg(unix)]
+fn close_terminal_input(master: &dyn portable_pty::MasterPty) -> Result<()> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| anyhow::anyhow!("the pseudo-terminal is closed"))?;
+    // SAFETY: `fd` stays open while `master` is borrowed, `termios` is plain
+    // data that tcgetattr fills in, and `eof` outlives the write.
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut termios) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // Without this the output starts with an echoed `^D`.
+        termios.c_lflag &= !libc::ECHO;
+        // Each one ends a single read, and a program may read more than once.
+        let eof = [termios.c_cc[libc::VEOF]; 64];
+        if libc::tcsetattr(fd, libc::TCSANOW, &termios) != 0
+            || libc::write(fd, eof.as_ptr().cast(), eof.len()) < 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
 }
 
 enum ProcKind {
@@ -754,6 +783,14 @@ mod tests {
         let exec = spawn("sh", "[ -t 1 ] && echo tty", ExecMode::Pty, None, 80).unwrap();
         let lines = collect(exec, Duration::from_secs(5));
         assert_eq!(lines, ["tty"]);
+    }
+
+    #[test]
+    fn pty_programs_that_read_input_get_end_of_file() {
+        let code = "read a || echo first; read b || echo second";
+        let exec = spawn("sh", code, ExecMode::Pty, None, 80).unwrap();
+        // Hanging until `TIMEOUT` would add its notice.
+        assert_eq!(collect(exec, 2 * TIMEOUT), ["first", "second"]);
     }
 
     #[test]
