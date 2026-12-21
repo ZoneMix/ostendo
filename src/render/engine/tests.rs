@@ -568,7 +568,7 @@ fn an_image_the_encoder_cannot_handle_does_not_stop_the_others() {
     let mut p = presenter(&format!("# Thin\n![]({thin})\n---\n# Fine\n![]({fine})"));
     p.images = images::ImageStore::new(ImageProtocol::Sixel, &p.slides);
     let deadline = Instant::now() + Duration::from_secs(60);
-    let mut settle = |p: &mut Presenter| {
+    let settle = |p: &mut Presenter| {
         while p.images.busy() && Instant::now() < deadline {
             p.images.poll();
             std::thread::sleep(Duration::from_millis(5));

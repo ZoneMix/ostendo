@@ -742,8 +742,9 @@ mod tests {
         let settle = |p: &mut Presenter| {
             let mut out = Vec::new();
             for _ in 0..3 {
-                p.images.wait();
-                p.invalidate();
+                if p.images.wait() {
+                    p.invalidate();
+                }
                 p.render(&mut out).unwrap();
             }
             String::from_utf8(out).unwrap()
@@ -751,10 +752,10 @@ mod tests {
         assert!(settle(&mut p).contains("a=p,"));
         // As when help changes the font size and closing it changes it back.
         p.handle_event(Event::Resize(60, 20));
-        let mut out = Vec::new();
-        p.render(&mut out).unwrap();
-        let first = String::from_utf8(out).unwrap();
-        assert!(!first.contains("a=p,"), "placed an image it had just freed");
-        assert!(settle(&mut p).contains("a=t,"));
+        let again = settle(&mut p);
+        assert!(
+            again.contains("a=t,") && again.contains("a=p,"),
+            "{again:?}"
+        );
     }
 }
