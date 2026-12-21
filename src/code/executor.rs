@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,10 +23,6 @@ const MAX_CODE_LENGTH: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// Lines waiting for the presenter, which drains them once per frame. Short
-/// lines from a chatty program would otherwise be throttled to this many per
-/// frame; memory stays bounded by `MAX_OUTPUT_BYTES`, charged before queuing.
-const OUTPUT_LINES_QUEUED: usize = 8192;
 /// How long to keep draining pipes after the process group is gone.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
@@ -90,7 +86,9 @@ pub fn spawn(
     }
     let lang = normalize_language(language);
 
-    let (tx, rx) = mpsc::sync_channel(OUTPUT_LINES_QUEUED);
+    // Unbounded, so a presenter busy elsewhere never blocks the readers past
+    // `DRAIN_GRACE`; `MAX_OUTPUT_BYTES` still bounds what can queue up.
+    let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let job = Job {
         lang,
@@ -153,7 +151,7 @@ fn normalize_language(lang: &str) -> &'static str {
 
 /// Shared output channel with a byte budget across stdout and stderr.
 struct Sink {
-    tx: SyncSender<Option<String>>,
+    tx: Sender<Option<String>>,
     bytes: AtomicUsize,
     overflowed: AtomicBool,
 }
@@ -635,6 +633,14 @@ mod tests {
         );
         assert!(lines.iter().any(|l| l == "done"), "stdout lost");
         assert!(lines.iter().any(|l| l.starts_with(STDERR_START)));
+    }
+
+    #[test]
+    fn output_survives_a_presenter_that_reads_late() {
+        // Enough lines to fill a queue, few enough bytes that `seq` can exit.
+        let exec = spawn("sh", "seq 1 16000", ExecMode::Exec, None, 80).unwrap();
+        thread::sleep(3 * DRAIN_GRACE);
+        assert_eq!(collect(exec, Duration::from_secs(30)).len(), 16000);
     }
 
     #[test]
