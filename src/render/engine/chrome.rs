@@ -55,6 +55,12 @@ fn two_tone(line: StyledLine, fill: usize, fill_bg: Color, bg: Color) -> StyledL
 const NOTICE_TIME: std::time::Duration = std::time::Duration::from_millis(2500);
 
 impl Presenter {
+    /// The current notice, while it is fresh.
+    pub(crate) fn notice_text(&self) -> Option<&str> {
+        let (text, at) = self.notice.as_ref()?;
+        (at.elapsed() < NOTICE_TIME).then_some(text)
+    }
+
     /// Bottom bar: deck title and section on the left; theme, timer, and slide
     /// number on the right. Its background fills left-to-right with progress.
     pub(crate) fn status_bar(&self, width: usize) -> StyledLine {
@@ -119,11 +125,9 @@ impl Presenter {
             left_text.push_str(&format!("  ·  {}", slide.section));
         }
         let mut left_fg = pal.text;
-        if let Some((text, at)) = &self.notice {
-            if at.elapsed() < NOTICE_TIME {
-                left_text = format!(" {text}");
-                left_fg = pal.accent;
-            }
+        if let Some(text) = self.notice_text() {
+            left_text = format!(" {text}");
+            left_fg = pal.accent;
         }
         let left = ellipsize(&left_text, width.saturating_sub(right_w + 2));
         let gap = width.saturating_sub(left.width() + right_w);

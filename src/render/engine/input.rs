@@ -683,4 +683,15 @@ mod tests {
             assert_eq!(p.current, 1, "{query:?} in {slide:?}");
         }
     }
+
+    #[test]
+    fn messages_show_while_the_status_bar_is_hidden() {
+        let mut p = presenter("# One\n<!-- align: center -->\n<!-- fullscreen -->");
+        let before = screen(&mut p);
+        assert!(!before.last().unwrap().contains("1 / 1"));
+        press(&mut p, ":nope\n");
+        let after = screen(&mut p);
+        assert!(after.last().unwrap().contains("unknown command “nope”"));
+        assert_eq!(before[..19], after[..19], "the slide does not move");
+    }
 }

@@ -183,6 +183,14 @@ impl Presenter {
             }
         }
 
+        // With the status bar hidden, a message covers the last row for a
+        // moment; a row of its own would move the slide.
+        if bar == 0 && self.notice_text().is_some() {
+            if let Some(last) = rows.last_mut() {
+                last.line = self.status_bar(width);
+            }
+        }
+
         let images = if animating {
             Vec::new()
         } else {
