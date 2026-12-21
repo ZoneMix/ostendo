@@ -1327,14 +1327,14 @@ VERIFY: t stops and hides it; t again restarts from 0:00; :timer reset also rese
 
 - 29 built-in themes available
 - Switch via `:theme slug` command
-- Press **K** to cycle through themes
+- Press **T** to show the theme name
 - Press **D** to toggle dark/light variant
 - Theme persists across restarts
 
 <!-- notes:
 FEATURE: Theme switching with 29 themes
-EXPECTED: Themes switchable via command or K key
-VERIFY: K cycles themes, D toggles dark/light, colors change
+EXPECTED: Themes switchable via command
+VERIFY: T shows the theme name, D toggles dark/light, colors change
 -->
 
 ---

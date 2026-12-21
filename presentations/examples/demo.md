@@ -922,8 +922,8 @@ This slide uses `<!-- theme: dracula -->` to override the presentation theme.
 <!-- notes:
 Per-slide theme overrides let you switch visual styles for emphasis or
 variety without changing the global theme. The override only applies to
-the current slide. Press K to cycle through all themes globally,
-or use :theme slug in command mode.
+the current slide. Use :theme slug in command mode to change the
+theme of the whole deck.
 -->
 
 ---
