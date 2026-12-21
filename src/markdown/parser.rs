@@ -339,31 +339,35 @@ fn parse_bool(value: &str) -> Option<bool> {
 }
 
 /// `# Title` plus `label: value` lines; the value is the leading number of
-/// what follows the colon, so units and notes may follow it.
-fn parse_chart(source: &str, columns: bool) -> Chart {
+/// what follows the last colon that has one, so units and notes may follow it.
+/// Also returns the indexes of the lines that are neither.
+fn parse_chart(source: &str, columns: bool) -> (Chart, Vec<usize>) {
     let mut chart = Chart {
         title: None,
         bars: Vec::new(),
         columns,
     };
-    for line in source.lines().map(str::trim) {
-        if let Some(title) = line.strip_prefix("# ") {
-            chart.title = Some(title.trim().to_string());
-        } else if let Some((label, rest)) = line.rsplit_once(':') {
-            let shown = rest.trim();
+    let mut ignored = Vec::new();
+    for (i, line) in source.lines().map(str::trim).enumerate() {
+        let bar = line.rmatch_indices(':').find_map(|(colon, _)| {
+            let shown = line[colon + 1..].trim();
             let number: String = shown
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
                 .filter(|&c| c != ',')
                 .collect();
-            if let Ok(value) = number.parse::<f64>() {
-                chart
-                    .bars
-                    .push((label.trim().to_string(), value, shown.to_string()));
-            }
+            let value = number.parse::<f64>().ok()?;
+            Some((line[..colon].trim().to_string(), value, shown.to_string()))
+        });
+        if let Some(title) = line.strip_prefix("# ") {
+            chart.title = Some(title.trim().to_string());
+        } else if let Some(bar) = bar {
+            chart.bars.push(bar);
+        } else if !line.is_empty() {
+            ignored.push(i);
         }
     }
-    chart
+    (chart, ignored)
 }
 
 /// `# question`, then an option per line; list markers are optional.
@@ -547,6 +551,7 @@ fn parse_slide(
         builder.at = at;
         builder.warn(message.to_string());
     }
+    builder.close_open_block();
     let warnings = std::mem::take(&mut builder.warnings);
     let mut slide = builder.finish();
     if slide.section.is_empty() {
@@ -851,7 +856,9 @@ impl<'a> SlideBuilder<'a> {
 
     fn close_open_block(&mut self) {
         match self.open.take() {
-            Some(OpenBlock::Fence { kind, lines, .. }) => {
+            Some(OpenBlock::Fence {
+                kind, lines, at, ..
+            }) => {
                 let source = lines.join("\n");
                 match kind {
                     FenceKind::Diagram(style) => {
@@ -862,7 +869,12 @@ impl<'a> SlideBuilder<'a> {
                     }
                     FenceKind::Chart { columns } => {
                         self.push_block(Block::Chart(self.slide.charts.len()));
-                        self.slide.charts.push(parse_chart(&source, columns));
+                        let (chart, ignored) = parse_chart(&source, columns);
+                        self.slide.charts.push(chart);
+                        self.warnings.extend(ignored.into_iter().map(|i| Warning {
+                            line: at + 1 + i,
+                            message: "chart line without a `label: value` pair (values are positive numbers)".to_string(),
+                        }));
                     }
                     FenceKind::Poll => {
                         self.push_block(Block::Poll(self.slide.polls.len()));
@@ -1353,7 +1365,6 @@ impl<'a> SlideBuilder<'a> {
     }
 
     fn finish(mut self) -> Slide {
-        self.close_open_block();
         self.flush_quote();
         self.flush_table();
         self.sync_column_pauses();

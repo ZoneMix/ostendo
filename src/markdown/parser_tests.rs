@@ -561,6 +561,15 @@ fn charts_polls_and_qr_codes_parse() {
 }
 
 #[test]
+fn chart_lines_that_draw_no_bar_are_reported() {
+    let src = "# T\n```chart\n# c\n10:30: 38 ms (p50: fast)\n\nb: -5\nc: $38\n```";
+    let bars = &parse(src)[0].charts[0].bars;
+    let expected = ("10:30".to_string(), 38.0, "38 ms (p50: fast)".to_string());
+    assert_eq!(bars, &[expected]);
+    assert_warns(src, &[(6, "chart line"), (7, "chart line")]);
+}
+
+#[test]
 fn front_matter_duration_is_minutes_unless_marked() {
     let minutes = |v: &str| {
         let src = format!("---\nduration: {v}\n---\n# One");

@@ -167,8 +167,10 @@ presenterm: 61 ms
 ````
 
 One bar per `label: value` line, scaled to the largest value; the value may
-carry a unit (`38 ms`, `1,250`), and `#` adds a caption. `chart style=columns`
-draws vertical columns instead, good for a series (days, versions).
+carry a unit (`38 ms`, `1,250`), and `#` adds a caption. Other lines, negative
+values among them, are left out and `--validate` reports them.
+`chart style=columns` draws vertical columns instead, good for a series (days,
+versions).
 
 ## QR codes
 
