@@ -454,7 +454,7 @@ pub const REMOTE_HTML: &str = r##"<!DOCTYPE html>
     <input type="number" id="jump-input" min="1" placeholder="#">
     <button id="jump-btn" onclick="jumpToSlide()">Go to slide</button>
     <span style="flex:1"></span>
-    <select id="theme-select" onchange="setTheme(this.value)"></select>
+    <select id="theme-select" onchange="setTheme(this.value); this.blur()"></select>
   </div>
   <button id="expand-btn" onclick="togglePanel()">&#9662; Controls</button>
   <div id="ctrl-panel">
@@ -703,11 +703,22 @@ function togglePanel() {
   document.getElementById("expand-btn").textContent = panelOpen ? "\u25B4 Controls" : "\u25BE Controls";
 }
 
+// A clicked button keeps the focus, and Space would press it again on top of
+// moving to the next slide. `detail` is 0 when the keyboard pressed it.
+document.addEventListener("click", function(e) {
+  var button = e.target.closest("button");
+  if (button && e.detail) button.blur();
+});
+
 document.addEventListener("keydown", function(e) {
-  if (document.activeElement.id === "jump-input") {
+  // The browser's own shortcuts, like Ctrl+L and Cmd+F.
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  var focused = document.activeElement;
+  if (focused.id === "jump-input") {
     if (e.key === "Enter") jumpToSlide();
     return;
   }
+  if (focused.tagName === "SELECT" || (focused.tagName === "BUTTON" && e.key === " ")) return;
   switch(e.key) {
     case "ArrowLeft": case "h": send("prev"); break;
     case "ArrowRight": case "l": case " ": send("next"); break;
@@ -734,3 +745,32 @@ connect();
 </script>
 </body>
 </html>"##;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keys_move_one_slide_and_leave_browser_shortcuts_alone() {
+        let failed = super::super::tests::run_page(
+            super::REMOTE_HTML,
+            r#"
+            const actions = (type, event) => {
+                sent.length = 0;
+                fire(type, event);
+                return sent.map((m) => m.action).join();
+            };
+            const button = document.createElement("button");
+            button.focus();
+            check(actions("keydown", { key: " " }) === "", "Space only presses a focused button");
+            fire("click", { detail: 1 });
+            check(document.activeElement !== button, "a clicked button gives up the focus");
+            check(actions("keydown", { key: " " }) === "next", "Space moves on after a click");
+            check(actions("keydown", { key: "f" }) === "toggle_fullscreen", "f");
+            check(actions("keydown", { key: "f", metaKey: true }) === "", "Cmd+F");
+            check(actions("keydown", { key: "l", ctrlKey: true }) === "", "Ctrl+L");
+            document.createElement("select").focus();
+            check(actions("keydown", { key: "ArrowRight" }) === "", "arrows pick a theme");
+            "#,
+        );
+        assert_eq!(failed, "");
+    }
+}
