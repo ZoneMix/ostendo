@@ -203,6 +203,7 @@ const DIRECTIVES: &[&str] = &[
     "loop_animation",
     "fullscreen",
     "show_section",
+    "auto_advance",
     "theme",
 ];
 
@@ -323,6 +324,7 @@ fn slide_directive(s: &mut Slide, name: &str, value: Option<&str>) -> Option<boo
         }
         "fullscreen" => set(&mut s.fullscreen, value.map_or(Some(true), parse_bool)),
         "show_section" => set(&mut s.show_section, parse_bool(v)),
+        "auto_advance" => set(&mut s.auto_advance, parse_auto_advance(v)),
         "theme" => set(&mut s.theme_override, text()),
         _ => return None,
     })
@@ -335,6 +337,25 @@ fn set<T>(field: &mut Option<T>, value: Option<T>) -> bool {
         *field = value;
     }
     parsed
+}
+
+fn parse_auto_advance(value: &str) -> Option<f64> {
+    let v = value.trim().to_lowercase();
+    if let Some(pos) = v.find('m') {
+        let minutes: f64 = v[..pos].parse().ok()?;
+        let rest = v[pos + 1..].trim_end_matches('s');
+        let secs: f64 = if rest.is_empty() {
+            0.0
+        } else {
+            rest.parse().ok()?
+        };
+        return Some(minutes * 60.0 + secs);
+    }
+    let rest = v.trim_end_matches('s');
+    if rest.is_empty() {
+        return None;
+    }
+    rest.parse::<f64>().ok().filter(|&n| n > 0.0)
 }
 
 fn parse_bool(value: &str) -> Option<bool> {

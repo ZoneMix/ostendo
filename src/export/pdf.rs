@@ -82,7 +82,7 @@ pub fn export_pdf(
         .tempdir()?;
     // Browsers pick the renderer from the extension, so it must be .html.
     let html = dir.path().join("deck.html");
-    super::html::export_html(slides, meta, theme, title, &html)?;
+    super::html::export_html(slides, meta, theme, title, &html, None)?;
     print(&browser, &html, pdf_path)
 }
 

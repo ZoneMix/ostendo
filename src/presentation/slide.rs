@@ -105,6 +105,9 @@ pub struct Slide {
     pub loop_animations: Vec<(LoopAnimation, Option<String>)>,
     /// `<!-- fullscreen -->` hides the status bar for this slide.
     pub fullscreen: Option<bool>,
+    /// `<!-- auto_advance: 5s -->` seconds to wait before advancing to the next build step or slide.
+    /// When set, overrides the `--kiosk` CLI interval for this slide.
+    pub auto_advance: Option<f64>,
     pub show_section: Option<bool>,
     /// Language -> code between `<!-- preamble_start: lang -->` and `<!-- preamble_end -->`,
     /// prepended to executable blocks of that language.

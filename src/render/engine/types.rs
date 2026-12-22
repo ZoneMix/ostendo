@@ -44,6 +44,10 @@ pub struct PresenterConfig {
     pub scale: u8,
     /// `--record`: write an asciicast of the talk here.
     pub record: Option<PathBuf>,
+    /// Auto-advance mode: advance slides automatically.
+    pub kiosk: bool,
+    /// Default seconds between advances in kiosk mode (can be overridden per slide).
+    pub kiosk_interval: f64,
 }
 
 /// Where things go on screen for the current terminal size and toggles.

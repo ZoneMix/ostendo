@@ -49,6 +49,7 @@ pub fn export_html(
     theme: &Theme,
     title: &str,
     output_path: &Path,
+    custom_css: Option<&str>,
 ) -> Result<()> {
     let deck = Deck {
         theme,
@@ -61,10 +62,14 @@ pub fn export_html(
     let mut html = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\
-         <title>{}</title>\n<style>\n{}</style>\n</head>\n<body>\n",
+         <title>{}</title>\n<style>\n{}",
         escape(title),
         include_str!("html/deck.css")
     );
+    if let Some(css) = custom_css {
+        let _ = write!(html, "/* Custom CSS */\n{css}\n");
+    }
+    html.push_str("</style>\n</head>\n<body>\n");
     for slide in slides {
         html.push_str(&deck.section(slide));
     }
@@ -271,7 +276,7 @@ mod tests {
         let theme = ThemeRegistry::load().get(slug).unwrap();
         let out = tempfile::tempdir().unwrap();
         let path = out.path().join("deck.html");
-        export_html(&slides, &meta, &theme, "A <Deck>", &path).unwrap();
+        export_html(&slides, &meta, &theme, "A <Deck>", &path, None).unwrap();
         std::fs::read_to_string(&path).unwrap()
     }
 
