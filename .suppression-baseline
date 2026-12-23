@@ -1,0 +1,6 @@
+# suppression-ratchet baseline: path<TAB>count. Lower numbers are progress.
+.claude/skills/lean-audit/SKILL.md	2
+AGENTS.md	1
+src/image_util/render.rs	1
+src/render/animation/loops.rs	1
+src/render/engine/images.rs	1

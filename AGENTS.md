@@ -50,5 +50,8 @@ All four checks plus example validation must pass before committing (CI runs the
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+scripts/suppression-ratchet.sh
 for deck in presentations/examples/*.md; do cargo run -q -- --validate "$deck"; done
 ```
+
+`scripts/suppression-ratchet.sh` caps lint suppression markers per file (Rust allow attributes included) against `.suppression-baseline`; fix the lint instead of adding one.
