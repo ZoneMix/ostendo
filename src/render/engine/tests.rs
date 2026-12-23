@@ -25,6 +25,8 @@ pub(super) fn presenter_at(md: &str, presentation_path: PathBuf) -> Presenter {
         timer: false,
         scale: 100,
         record: None,
+        kiosk: false,
+        kiosk_interval: 15.0,
     });
     p.watcher = None;
     p.width = 60;
@@ -188,6 +190,8 @@ fn overflow_report_names_slides_that_would_scroll() {
         timer: false,
         scale: 100,
         record: None,
+        kiosk: false,
+        kiosk_interval: 15.0,
     };
     let report = overflowing_slides(config, 60, 20);
     let slides: Vec<usize> = report.iter().map(|r| r.0).collect();
@@ -372,6 +376,8 @@ fn images_encode_in_the_background_without_moving_the_slide() {
         timer: false,
         scale: 100,
         record: None,
+        kiosk: false,
+        kiosk_interval: 15.0,
     });
     p.watcher = None;
     p.width = 60;

@@ -54,6 +54,14 @@ impl Presenter {
         if moving && self.mode == Mode::Normal {
             return ANIMATION_TICK;
         }
+        // In kiosk mode, wake up in time for the next auto-advance.
+        if self.kiosk {
+            if let Some(deadline) = self.kiosk_deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let cap = remaining.min(IDLE_TICK);
+                return cap.max(Duration::from_millis(5));
+            }
+        }
         match self.timer_start {
             Some(start) => {
                 let into_second = start.elapsed().subsec_millis();
@@ -65,6 +73,15 @@ impl Presenter {
 
     /// Advances everything time-driven; runs once per loop iteration.
     fn tick(&mut self) {
+        // Kiosk auto-advance: check if it's time to move on.
+        if self.kiosk && self.mode == Mode::Normal && !self.blank {
+            if let Some(deadline) = self.kiosk_deadline {
+                if Instant::now() >= deadline {
+                    self.reset_kiosk_deadline();
+                    self.next_slide();
+                }
+            }
+        }
         if self.animation.as_ref().is_some_and(|a| a.is_done()) {
             let finished = self.animation.take();
             let entrance = self.slides[self.current].entrance_animation;
@@ -140,6 +157,16 @@ impl Presenter {
         Ok(())
     }
 
+    /// Resets the kiosk auto-advance timer for the current slide/step.
+    pub(crate) fn reset_kiosk_deadline(&mut self) {
+        if !self.kiosk {
+            return;
+        }
+        let slide = &self.slides[self.current];
+        let interval = slide.auto_advance.unwrap_or(self.kiosk_interval);
+        self.kiosk_deadline = Some(Instant::now() + Duration::from_secs_f64(interval));
+    }
+
     /// Opens the current slide in `$VISUAL` / `$EDITOR`, then reloads, which
     /// shows the slide that changed.
     fn edit_slide(&mut self) {
@@ -205,6 +232,7 @@ impl Presenter {
         if self.blank {
             // The key that brings the slide back does nothing else.
             self.blank = false;
+            self.reset_kiosk_deadline();
             return false;
         }
         match self.mode {

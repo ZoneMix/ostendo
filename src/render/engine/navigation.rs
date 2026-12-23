@@ -58,6 +58,7 @@ impl Presenter {
         } else {
             self.goto_slide(self.current + 1);
         }
+        self.reset_kiosk_deadline();
     }
 
     /// Undoes one build step, or goes back to the previous slide fully built.
@@ -68,6 +69,7 @@ impl Presenter {
             self.goto_slide(self.current - 1);
             self.step = self.slides[self.current].steps.len();
         }
+        self.reset_kiosk_deadline();
     }
 
     /// First slide of the next section.

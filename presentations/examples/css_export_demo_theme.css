@@ -1,0 +1,17 @@
+/* Custom theme for CSS export demo */
+body {
+    background: #0d1117;
+    color: #c9d1d9;
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+}
+.slide h1 {
+    color: #58a6ff;
+    border-bottom: 2px solid #30363d;
+    padding-bottom: 0.3em;
+}
+.slide :not(pre) > code {
+    background: #1f2937;
+    color: #f0c674;
+    padding: 0.1em 0.4em;
+    border-radius: 4px;
+}

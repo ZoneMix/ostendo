@@ -129,6 +129,9 @@ pub struct Presenter {
     votes: HashMap<String, Vec<u32>>,
     record_path: Option<PathBuf>,
     recorder: Option<record::Recorder>,
+    kiosk: bool,
+    kiosk_interval: f64,
+    kiosk_deadline: Option<std::time::Instant>,
     /// The background last sent to the terminal (OSC 11).
     terminal_bg: Option<Color>,
 }
@@ -231,6 +234,13 @@ impl Presenter {
             votes: HashMap::new(),
             record_path: cfg.record,
             recorder: None,
+            kiosk: cfg.kiosk,
+            kiosk_interval: cfg.kiosk_interval,
+            kiosk_deadline: if cfg.kiosk {
+                Some(Instant::now() + Duration::from_secs_f64(cfg.kiosk_interval))
+            } else {
+                None
+            },
             terminal_bg: None,
             slides: cfg.slides,
         }

@@ -57,6 +57,16 @@ struct Cli {
     #[arg(long)]
     fullscreen: bool,
 
+    /// Auto-advance mode: advance slides automatically.
+    /// Useful for unattended displays and hands-free presenting.
+    #[arg(long)]
+    kiosk: bool,
+
+    /// Seconds between auto-advances in kiosk mode (default: 15).
+    /// Can be overridden per slide with `<!-- auto_advance: 5s -->`.
+    #[arg(long, value_name = "SECS", default_value_t = 15.0, requires = "kiosk")]
+    kiosk_interval: f64,
+
     /// Start the timer immediately
     #[arg(long)]
     timer: bool,
@@ -115,6 +125,10 @@ struct Cli {
     /// Output path for --export (default: next to the input)
     #[arg(short, long, value_name = "PATH", requires = "export")]
     output: Option<PathBuf>,
+
+    /// Path to a CSS file to embed in the exported HTML (--export html only)
+    #[arg(long, value_name = "PATH", requires = "export")]
+    export_css: Option<PathBuf>,
 
     /// List themes and exit
     #[arg(long)]
@@ -263,7 +277,19 @@ fn run(cli: Cli) -> Result<()> {
         }
         match format {
             ExportFormat::Html => {
-                export::html::export_html(&slides, &meta, &theme, title, &output)?
+                let custom_css = cli.export_css.as_ref().and_then(|p| {
+                    std::fs::read_to_string(p)
+                        .map_err(|e| eprintln!("warning: cannot read {}: {}", p.display(), e))
+                        .ok()
+                });
+                export::html::export_html(
+                    &slides,
+                    &meta,
+                    &theme,
+                    title,
+                    &output,
+                    custom_css.as_deref(),
+                )?
             }
             ExportFormat::Pdf => export::pdf::export_pdf(&slides, &meta, &theme, title, &output)?,
             ExportFormat::Pptx => {
@@ -328,6 +354,8 @@ fn run(cli: Cli) -> Result<()> {
         timer: cli.timer,
         scale: cli.scale,
         record: cli.record,
+        kiosk: cli.kiosk,
+        kiosk_interval: cli.kiosk_interval,
     })
     .run()
 }
@@ -507,6 +535,8 @@ fn validate(
             timer: false,
             scale: 80,
             record: None,
+            kiosk: false,
+            kiosk_interval: 15.0,
         };
         for (n, extra) in render::overflowing_slides(config, cols, rows) {
             issues.push((
